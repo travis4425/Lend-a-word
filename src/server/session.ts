@@ -1,5 +1,5 @@
 import { Conversation } from '../core/conversation.js';
-import type { Effect } from '../core/types.js';
+import type { CallerIntent, Effect } from '../core/types.js';
 import type { Interpreter } from '../interpret/types.js';
 
 export type Side = 'caller' | 'callee';
@@ -24,13 +24,17 @@ export interface Turn {
   text: string;
 }
 
-/** Runs one call. Speech is handled strictly in the order it arrived. */
+/**
+ * Runs one call. Each side is handled strictly in the order it arrived. The sides do not wait
+ * for each other, so a "no" is never stuck behind something the business said.
+ */
 export class Session {
   readonly conversation = new Conversation();
   readonly transcript: Turn[] = [];
   outcome: string | undefined;
   private readonly lines: Partial<Record<Side, Line>> = {};
-  private queue: Promise<void> = Promise.resolve();
+  private readonly queues: Record<Side, Promise<void>> = { caller: Promise.resolve(), callee: Promise.resolve() };
+  private readonly joined = new Set<Side>();
   private lastQuestion: string | undefined;
 
   constructor(
@@ -38,20 +42,28 @@ export class Session {
     private readonly options: SessionOptions,
   ) {}
 
-  attach(side: Side, line: Line): void {
-    if (this.lines[side]) throw new Error(`The ${side} line is already connected`);
+  /** False when that side is already connected or the call is over. */
+  attach(side: Side, line: Line): boolean {
+    if (this.joined.has(side) || this.outcome) return false;
+    this.joined.add(side);
     this.lines[side] = line;
-    this.enqueue(async () => this.apply(this.conversation.handle({ type: side === 'caller' ? 'callerJoined' : 'calleeJoined' })));
+    this.enqueue(side, async () => this.apply(this.conversation.handle({ type: side === 'caller' ? 'callerJoined' : 'calleeJoined' })));
+    return true;
+  }
+
+  hasJoined(side: Side): boolean {
+    return this.joined.has(side);
   }
 
   heard(side: Side, text: string): void {
     const speech = text.trim().slice(0, 500);
     if (!speech) return;
-    this.enqueue(async () => {
+    const open = this.conversation.pending;
+    this.enqueue(side, async () => {
       this.record({ side, by: 'person', text: speech });
       if (side === 'caller') {
         const intent = await this.options.interpreter.caller(speech, this.lastQuestion);
-        this.apply(this.conversation.handle({ type: 'caller', intent }));
+        this.apply(this.conversation.handle({ type: 'caller', intent, stale: this.conversation.pending !== open }));
       } else {
         const intent = await this.options.interpreter.callee(speech);
         this.apply(this.conversation.handle({ type: 'callee', intent, raw: speech }));
@@ -61,15 +73,17 @@ export class Session {
 
   key(digit: string): void {
     if (digit !== '1' && digit !== '2') return;
-    this.enqueue(async () => {
+    const open = this.conversation.pending;
+    this.enqueue('caller', async () => {
       this.record({ side: 'caller', by: 'person', text: `(key ${digit})` });
-      this.apply(this.conversation.handle({ type: 'caller', intent: { facts: {}, yesNo: digit === '1' ? 'yes' : 'no' } }));
+      const intent: CallerIntent = { facts: {}, yesNo: digit === '1' ? 'yes' : 'no' };
+      this.apply(this.conversation.handle({ type: 'caller', intent, stale: this.conversation.pending !== open }));
     });
   }
 
   left(side: Side): void {
     delete this.lines[side];
-    this.enqueue(async () => {
+    this.enqueue(side, async () => {
       if (side === 'callee') {
         this.apply(this.conversation.handle({ type: 'calleeLeft' }));
       } else if (this.conversation.phase !== 'done') {
@@ -82,17 +96,22 @@ export class Session {
     });
   }
 
+  /** The call has lasted as long as it may. Both sides are told and hung up. */
+  timeUp(): void {
+    this.apply(this.conversation.handle({ type: 'timeUp' }));
+  }
+
   /** Resolves when everything heard so far has been handled. */
   async idle(): Promise<void> {
     let seen;
     do {
-      seen = this.queue;
-      await seen;
-    } while (seen !== this.queue);
+      seen = Object.values(this.queues);
+      await Promise.all(seen);
+    } while (seen.some((q) => !Object.values(this.queues).includes(q)));
   }
 
-  private enqueue(work: () => Promise<void>): void {
-    this.queue = this.queue.then(work).catch((error: unknown) => {
+  private enqueue(side: Side, work: () => Promise<void>): void {
+    this.queues[side] = this.queues[side].then(work).catch((error: unknown) => {
       console.error(`Session ${this.id}:`, error);
     });
   }

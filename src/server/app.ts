@@ -19,45 +19,64 @@ export interface AppOptions {
 
 export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Server {
   const sessions = new Map<string, Session>();
+  const ringing = new Map<string, () => void>();
   let today = '';
-  let callsToday = 0;
+  /** Counted apart, so visitors to the practice page cannot use up the phone line's calls. */
+  let callsToday = { phone: 0, practice: 0 };
+  const live = { phone: 0, practice: 0 };
 
-  function open(dial: (s: Session) => void, onChange?: (s: Session) => void): Session | undefined {
+  function open(kind: 'phone' | 'practice', dial: (s: Session) => void, onChange?: (s: Session) => void): Session | undefined {
     const day = new Date().toISOString().slice(0, 10);
     if (day !== today) {
       today = day;
-      callsToday = 0;
+      callsToday = { phone: 0, practice: 0 };
     }
-    if (sessions.size >= config.MAX_CALLS_AT_ONCE || callsToday >= config.MAX_CALLS_PER_DAY) return undefined;
-    callsToday += 1;
+    if (live[kind] >= config.MAX_CALLS_AT_ONCE || callsToday[kind] >= config.MAX_CALLS_PER_DAY) return undefined;
+    callsToday[kind] += 1;
+    live[kind] += 1;
     const session = new Session(randomUUID(), {
       interpreter,
       dial,
       onChange,
       onEnd: (s) => {
         clearTimeout(limit);
+        live[kind] -= 1;
+        ringing.get(s.id)?.();
+        ringing.delete(s.id);
         // Keep it briefly so the last sentences can still be sent.
         setTimeout(() => sessions.delete(s.id), 10_000).unref();
       },
     });
-    const limit = setTimeout(() => session.left('caller'), config.MAX_CALL_SECONDS * 1000);
+    const limit = setTimeout(() => session.timeUp(), config.MAX_CALL_SECONDS * 1000);
     limit.unref();
     sessions.set(session.id, session);
     return session;
   }
 
-  const pretend = (session: Session) => session.attach('callee', new PretendTaxi(session, taxiDelayMs));
+  const pretend = (session: Session) => void session.attach('callee', new PretendTaxi(session, taxiDelayMs));
 
   function dialTaxi(session: Session): void {
     const { TAXI_NUMBER, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_NUMBER, PUBLIC_HOST } = config;
     if (!TAXI_NUMBER || !TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_NUMBER || !PUBLIC_HOST) return pretend(session);
-    twilio(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
-      .calls.create({
+    const { calls } = twilio(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN);
+    calls
+      .create({
         to: TAXI_NUMBER,
         from: TWILIO_NUMBER,
         timeLimit: config.MAX_CALL_SECONDS,
         url: `https://${PUBLIC_HOST}/twiml/callee?session=${session.id}`,
         statusCallback: `https://${PUBLIC_HOST}/twiml/callee-status?session=${session.id}`,
+      })
+      .then(({ sid }) => {
+        // The caller may stop while the phone is still ringing. Then it must not ring on.
+        const stopRinging = () => {
+          if (session.hasJoined('callee')) return;
+          calls(sid)
+            .update({ status: 'completed' })
+            .catch(() => console.error('Could not stop the call to the taxi number'));
+        };
+        if (session.outcome) stopRinging();
+        else ringing.set(session.id, stopRinging);
       })
       .catch((error: unknown) => {
         console.error('Could not call the taxi number:', error instanceof Error ? error.message : 'unknown error');
@@ -98,12 +117,18 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
-    const accept = (run: (ws: WebSocket) => void) => sockets.handleUpgrade(req, socket, head, run);
+    socket.on('error', () => socket.destroy());
+    const url = URL.parse(req.url ?? '/', 'http://localhost');
+    const accept = (run: (ws: WebSocket) => void) =>
+      sockets.handleUpgrade(req, socket, head, (ws) => {
+        // Without a listener, one broken or oversized message would stop the whole server.
+        ws.on('error', () => ws.terminate());
+        run(ws);
+      });
     const signature = req.headers['x-twilio-signature'];
-    if (url.pathname === '/relay' && signed(config, String(signature ?? ''), `wss://${config.PUBLIC_HOST}${req.url}`, {})) {
+    if (url?.pathname === '/relay' && signed(config, String(signature ?? ''), `wss://${config.PUBLIC_HOST}${req.url}`, {})) {
       accept(onRelay);
-    } else if (url.pathname === '/sim' && config.SIMULATOR === 'on') {
+    } else if (url?.pathname === '/sim' && config.SIMULATOR === 'on') {
       accept((ws) => onSimulator(ws, url.searchParams));
     } else {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
@@ -115,7 +140,7 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
       const setup = readRelayMessage(data.toString());
       if (setup?.type !== 'setup') return ws.close();
       const { side, session: id } = setup.customParameters ?? {};
-      const session = side === 'callee' ? sessions.get(id ?? '') : open(dialTaxi);
+      const session = side === 'callee' ? sessions.get(id ?? '') : open('phone', dialTaxi);
       if (!session) return busy(ws);
       connect(ws, session, side === 'callee' ? 'callee' : 'caller');
     });
@@ -141,7 +166,7 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
       );
     };
     const human = query.get('taxi') === 'human';
-    const session = open(human ? (s) => show('dial', s) : pretend, (s) => show('state', s));
+    const session = open('practice', human ? (s) => show('dial', s) : pretend, (s) => show('state', s));
     if (!session) return busy(ws);
     connect(ws, session, 'caller');
   }

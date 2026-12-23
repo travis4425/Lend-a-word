@@ -144,7 +144,7 @@ describe('the rule: the business never hears an unconfirmed detail', () => {
         if (c.pending?.kind === 'open' && random(3) > 0) intent.facts[c.pending.slot] = `value${marker++}x`;
         const event: Event =
           roll < 8
-            ? { type: 'caller', intent }
+            ? { type: 'caller', intent, stale: random(6) === 0 }
             : roll < 10
               ? { type: 'calleeJoined' }
               : {
@@ -152,7 +152,7 @@ describe('the rule: the business never hears an unconfirmed detail', () => {
                   raw: 'something',
                   intent: { asks: [SLOTS[random(7)] ?? 'date'], states: someFacts(), booked: random(6) === 0 },
                 };
-        if (event.type === 'caller' && event.intent.yesNo === 'yes') offered.forEach((m) => approved.add(m));
+        if (event.type === 'caller' && !event.stale && event.intent.yesNo === 'yes') offered.forEach((m) => approved.add(m));
         for (const e of c.handle(event)) {
           if (e.type !== 'say') continue;
           const markers = e.text.toLowerCase().match(/value\d+x/g) ?? [];
@@ -168,5 +168,55 @@ describe('the rule: the business never hears an unconfirmed detail', () => {
       }
     }
     expect(spoken).toBeGreaterThan(1000);
+  });
+});
+
+describe('things that go wrong between the two lines', () => {
+  const early = (c: Conversation, text: string) => c.handle({ type: 'caller', intent: readCaller(text), stale: true });
+
+  it('does not tell the company that a detail is right while the caller is changing it', () => {
+    const c = inCall();
+    me(c, 'no Thursday');
+    expect(said(them(c, 'So that is Thursday.'), 'callee')).not.toContain('right');
+    expect(said(them(c, 'So that is Tuesday.'), 'callee')).not.toContain('right');
+  });
+
+  it('does not take an early yes as an answer', () => {
+    const c = inCall();
+    them(c, 'The taxi is booked.');
+    expect(early(c, 'yes')).toEqual([]);
+    expect(c.phase).toBe('talking');
+    expect(me(c, 'yes')).toContainEqual({ type: 'finished', outcome: 'booked' });
+  });
+
+  it('does not take an early repeat as a yes', () => {
+    const c = new Conversation();
+    me(c, 'Tuesday');
+    early(c, 'Tuesday');
+    expect(c.facts.confirmed('date')).toBeUndefined();
+  });
+
+  it('stops on an early no without reading it as an answer', () => {
+    const c = inCall();
+    them(c, 'Do you need a wheelchair taxi?');
+    const out = early(c, 'no');
+    expect(said(out, 'callee')).toContain('One moment');
+    expect(said(out, 'caller')).toContain('What should change?');
+    expect(c.facts.confirmed('wheelchair')).toBeUndefined();
+  });
+
+  it('never says "not booked" when the company booked and hung up', () => {
+    const c = inCall();
+    them(c, 'The taxi is booked.');
+    const out = c.handle({ type: 'calleeLeft' });
+    expect(said(out, 'caller')).toContain('Please check with them');
+    expect(out).toContainEqual({ type: 'finished', outcome: 'unsure' });
+  });
+
+  it('tells both sides when the time is up', () => {
+    const out = inCall().handle({ type: 'timeUp' });
+    expect(said(out, 'callee')).toContain('do not book');
+    expect(said(out, 'caller')).toContain('Nothing is booked');
+    expect(out.filter((e) => e.type === 'hangUp').map((e) => e.to)).toEqual(['callee', 'caller']);
   });
 });

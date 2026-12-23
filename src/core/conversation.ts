@@ -8,6 +8,7 @@ import {
   type CallerIntent,
   type Effect,
   type Event,
+  type Outcome,
   type Slot,
 } from './types.js';
 
@@ -46,7 +47,7 @@ export class Conversation {
       case 'callerJoined':
         return this.ask({ kind: 'open', slot: 'destination' }, 'Hello. I can call a taxi for you. Take your time.');
       case 'caller':
-        return this.onCaller(event.intent);
+        return event.stale ? this.onStale(event.intent) : this.onCaller(event.intent);
       case 'calleeJoined':
         if (this.phase !== 'dialing') return [];
         this.phase = 'talking';
@@ -55,8 +56,26 @@ export class Conversation {
         return this.phase === 'talking' ? this.onCallee(event.intent, event.raw) : [];
       case 'calleeLeft':
         if (this.phase !== 'talking' && this.phase !== 'dialing') return [];
+        if (this.bookedText) return this.finish('unsure', `${this.bookedText} Then they hung up. Please check with them.`);
         return this.finish('failed', 'The taxi company hung up. The taxi is not booked. Please call again.');
+      case 'timeUp':
+        return [
+          ...this.leaveBusiness('I am sorry, the customer cannot continue now. Please do not book anything. Goodbye.'),
+          ...this.finish('failed', 'I am sorry. The time is up. Nothing is booked. Please call again.'),
+        ];
     }
+  }
+
+  /** A yes must never answer a question that the caller had not heard yet. A no still stops everything. */
+  private onStale(intent: CallerIntent): Effect[] {
+    if (intent.yesNo === 'no' && !intent.cancel && Object.keys(intent.facts).length === 0) {
+      return [...this.hold(true), ...this.ask({ kind: 'whatsWrong' })];
+    }
+    const open = this.pending;
+    this.pending = undefined;
+    const out = this.onCaller({ ...intent, yesNo: undefined });
+    if (out.length === 0) this.pending = open;
+    return out;
   }
 
   private onCaller(intent: CallerIntent): Effect[] {
@@ -160,8 +179,8 @@ export class Conversation {
     const wrong = this.facts.conflicts(intent.states);
     if (wrong.length > 0) return [business(`Sorry, that is not right. ${sentence(wrong)}`)];
 
-    // Details the caller never gave are checked with them, not accepted for them.
-    const unknown = SLOTS.filter((s) => intent.states[s] !== undefined && !this.facts.value(s));
+    // Details the caller never gave, or is changing right now, are checked with them, not accepted for them.
+    const unknown = SLOTS.filter((s) => intent.states[s] !== undefined && !this.facts.confirmed(s));
     const answers: ConfirmedFact[] = [];
     const missing: Slot[] = [];
     for (const slot of intent.asks) {
@@ -173,9 +192,9 @@ export class Conversation {
     const out: Effect[] = answers.length > 0 ? [business(sentence(answers))] : [];
     missing.forEach((s) => this.owed.add(s));
 
+    if (intent.booked) this.bookedText = `They said: ${raw}`;
     if (intent.booked && (this.pending || this.owed.size > 0)) return [...out, ...this.hold(true)];
     if (intent.booked && missing.length === 0 && unknown.length === 0) {
-      this.bookedText = `They said: ${raw}`;
       return [...out, ...this.hold(false), ...this.ask({ kind: 'accept' })];
     }
     if (missing.length > 0) {
@@ -247,10 +266,7 @@ export class Conversation {
     this.misses += 1;
     if (!this.pending) return [];
     if (this.misses >= MAX_MISSES) {
-      const bye: Effect[] =
-        this.phase === 'talking'
-          ? [business('I am sorry, the customer cannot continue now. Please do not book anything. Goodbye.'), { type: 'hangUp', to: 'callee' }]
-          : [];
+      const bye = this.leaveBusiness('I am sorry, the customer cannot continue now. Please do not book anything. Goodbye.');
       return [...bye, ...this.finish('failed', 'I am sorry. I did not understand. Nothing is booked. Please call again.')];
     }
     const yesNo = this.pending.kind !== 'open' && this.pending.kind !== 'whatsWrong';
@@ -266,14 +282,15 @@ export class Conversation {
   }
 
   private cancelAll(): Effect[] {
-    const bye: Effect[] =
-      this.phase === 'talking' || this.phase === 'dialing'
-        ? [business('The customer has decided not to book. Sorry for the trouble. Goodbye.'), { type: 'hangUp', to: 'callee' }]
-        : [];
+    const bye = this.leaveBusiness('The customer has decided not to book. Sorry for the trouble. Goodbye.');
     return [...bye, ...this.finish('cancelled', 'Okay. Nothing is booked. Goodbye.')];
   }
 
-  private finish(outcome: 'booked' | 'cancelled' | 'failed', text: string): Effect[] {
+  private leaveBusiness(text: string): Effect[] {
+    return this.phase === 'talking' ? [business(text), { type: 'hangUp', to: 'callee' }] : [];
+  }
+
+  private finish(outcome: Outcome, text: string): Effect[] {
     this.phase = 'done';
     this.pending = undefined;
     return [caller(text), { type: 'hangUp', to: 'caller' }, { type: 'finished', outcome }];

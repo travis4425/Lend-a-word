@@ -131,15 +131,19 @@ const ASKS: [Slot, RegExp][] = [
 ];
 
 export function readCallee(raw: string): CalleeIntent {
-  const booked = /\b(booked|all set|confirmed|on its way|reserved|see you)\b/i.test(raw);
+  let booked = false;
   const asks = new Set<Slot>();
   const states: FactMap = {};
   let otherQuestion: string | undefined;
+  let refused = false;
 
   for (const sentence of raw.match(/[^.?!]+[.?!]*/g) ?? []) {
     const text = tidy(sentence);
     const isQuestion =
       sentence.includes('?') || /^(?:and |okay |ok |so )?(?:what|which|where|when|who|how|do|does|is|are|can|could|will|would)\b/.test(text);
+    // "Fully booked" and "can't get that booked" mean the opposite.
+    if (/\b(?:not|no|never|cannot|fully|\w+n't)\b.*\bbooked\b|\bbooked (?:up|out|solid)\b/.test(text)) refused = true;
+    else if (!isQuestion && /\b(booked|all set|confirmed|on its way|reserved|see you)\b/.test(text)) booked = true;
     const hits = isQuestion ? ASKS.filter(([, re]) => re.test(text)).map(([s]) => s) : [];
     const stated = parseFacts(text);
     hits.forEach((s) => {
@@ -153,7 +157,7 @@ export function readCallee(raw: string): CalleeIntent {
       otherQuestion = sentence.trim();
     }
   }
-  return { asks: [...asks], states, ...(booked ? { booked } : {}), ...(otherQuestion ? { otherQuestion } : {}) };
+  return { asks: [...asks], states, ...(booked && !refused ? { booked } : {}), ...(otherQuestion ? { otherQuestion } : {}) };
 }
 
 export const rules: Interpreter = {

@@ -31,13 +31,18 @@ export interface CalleeIntent {
 
 export type Event =
   | { type: 'callerJoined' }
-  | { type: 'caller'; intent: CallerIntent }
+  /** `stale`: spoken before the caller could hear the question that is open now. */
+  | { type: 'caller'; intent: CallerIntent; stale?: boolean }
   | { type: 'calleeJoined' }
   | { type: 'callee'; intent: CalleeIntent; raw: string }
-  | { type: 'calleeLeft' };
+  | { type: 'calleeLeft' }
+  | { type: 'timeUp' };
+
+/** `unsure`: the business said it was booked, but the caller never got to agree. */
+export type Outcome = 'booked' | 'cancelled' | 'failed' | 'unsure';
 
 export type Effect =
   | { type: 'say'; to: 'caller' | 'callee'; text: string; urgent?: boolean }
   | { type: 'dial' }
   | { type: 'hangUp'; to: 'caller' | 'callee' }
-  | { type: 'finished'; outcome: 'booked' | 'cancelled' | 'failed' };
+  | { type: 'finished'; outcome: Outcome };

@@ -42,7 +42,7 @@ export function relayLine(socket: WebSocket, goodbyeMs = 6000): Line {
 
 /** Feed one connected socket into a session until it closes. */
 export function connect(socket: WebSocket, session: Session, side: Side, line = relayLine(socket)): void {
-  session.attach(side, line);
+  if (!session.attach(side, line)) return socket.close();
   let partial = '';
   socket.on('message', (data) => {
     const message = readRelayMessage(data.toString());

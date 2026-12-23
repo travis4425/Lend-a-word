@@ -1,4 +1,5 @@
 import type { AddressInfo } from 'node:net';
+import { connect as tcp } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import twilio from 'twilio';
 import { WebSocket } from 'ws';
@@ -6,6 +7,7 @@ import { gemini } from '../src/interpret/gemini.js';
 import { rules } from '../src/interpret/rules.js';
 import { createApp, relayTwiml } from '../src/server/app.js';
 import { loadConfig } from '../src/server/config.js';
+import { Session } from '../src/server/session.js';
 
 const servers: ReturnType<typeof createApp>[] = [];
 afterEach(() => {
@@ -74,6 +76,45 @@ describe('a whole call in the simulator', () => {
   });
 });
 
+describe('timing between the two lines', () => {
+  function call() {
+    let release = () => {};
+    const wait = new Promise<void>((r) => (release = r));
+    const slowCompany = { caller: rules.caller, callee: async (t: string) => (await wait, rules.callee(t)) };
+    const session = new Session('s', { interpreter: slowCompany, dial: (s) => void s.attach('callee', line('callee')) });
+    const heard: string[] = [];
+    const line = (side: string) => ({ say: (t: string) => void heard.push(`${side}: ${t}`), hangUp: () => {} });
+    session.attach('caller', line('caller'));
+    return { session, heard, release: () => release() };
+  }
+  async function untilTalking({ session }: ReturnType<typeof call>) {
+    await session.idle();
+    for (const t of ['hospital Tuesday', 'yes', 'two', 'yes', '15 Oak Street', 'yes', 'yes']) {
+      session.heard('caller', t);
+      await session.idle();
+    }
+    expect(session.conversation.phase).toBe('talking');
+  }
+
+  it('a no does not wait for the model to finish reading the company', async () => {
+    const c = call();
+    await untilTalking(c);
+    c.session.heard('callee', 'Hold on.');
+    c.session.heard('caller', 'no');
+    await vi.waitFor(() => expect(c.heard.at(-2)).toContain('callee: One moment'));
+    c.release();
+  });
+
+  it('two yeses in a row answer only the question that was heard', async () => {
+    const c = call();
+    await c.session.idle();
+    c.session.heard('caller', 'hospital Tuesday');
+    c.session.heard('caller', 'yes');
+    await c.session.idle();
+    expect(c.session.conversation.facts.allConfirmed()).toEqual([]);
+  });
+});
+
 describe('protection', () => {
   it('keeps the simulator closed unless it is switched on', async () => {
     const host = await start({});
@@ -105,6 +146,33 @@ describe('protection', () => {
     const first = phone(`ws://${host}/sim`);
     await first.hear('Where');
     await phone(`ws://${host}/sim`).hear('all lines are busy');
+  });
+
+  it('survives an oversized message and a broken address', async () => {
+    const host = await start({ SIMULATOR: 'on' });
+    const big = new WebSocket(`ws://${host}/sim`);
+    await new Promise((r) => big.on('open', r));
+    big.send('x'.repeat(20_000));
+    await new Promise((r) => big.on('close', r));
+    const { port } = new URL(`http://${host}`);
+    await new Promise<void>((done) => {
+      const raw = tcp(Number(port), 'localhost', () =>
+        raw.write('GET // HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'),
+      );
+      raw.on('data', () => raw.end()).on('close', () => done());
+    });
+    expect((await fetch(`http://${host}/health`)).status).toBe(200);
+  });
+
+  it('keeps the phone line open when the practice page is used up', async () => {
+    const env = { SIMULATOR: 'on', MAX_CALLS_PER_DAY: '1', PUBLIC_HOST: 'app.example', TWILIO_AUTH_TOKEN: 'test-token' };
+    const host = await start(env);
+    await phone(`ws://${host}/sim`).hear('Where');
+    const signature = twilio.getExpectedTwilioSignature('test-token', 'wss://app.example/relay', {});
+    const p = phone(`ws://${host}/relay`, { 'x-twilio-signature': signature });
+    await new Promise((r) => p.ws.on('open', r));
+    p.ws.send(JSON.stringify({ type: 'setup' }));
+    await p.hear('Where do you want to go?');
   });
 
   it('lets the caller pause longer than the company', () => {

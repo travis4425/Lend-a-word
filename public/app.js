@@ -52,7 +52,9 @@ function onCaller(event) {
     drawLog('caller', message.transcript);
     drawLog('callee', message.transcript);
     drawFacts(message.facts);
-    $('status').textContent = message.outcome ? `Call ended: ${message.outcome}` : PHASES[message.phase];
+    $('status').textContent = message.outcome
+      ? `Call ended: ${message.outcome === 'unsure' ? 'please check with the company' : message.outcome}`
+      : PHASES[message.phase];
     if (message.type === 'dial') {
       callee = new WebSocket(`${base}?side=callee&session=${encodeURIComponent(message.session)}`);
       $('callee-form').hidden = false;

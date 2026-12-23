@@ -45,6 +45,7 @@ describe('business speech', () => {
     ['Does she need a wheelchair taxi?', { asks: ['wheelchair'], states: {} }],
     ['Okay, so Tuesday at ten?', { asks: [], states: { date: 'Tuesday', time: "10 o'clock" } }],
     ['Which day, and what time?', { asks: ['date', 'time'], states: {} }],
+    ["Sorry, we're fully booked.", { asks: [], states: {} }],
     ['You are booked. Car number 12.', { asks: [], states: {}, booked: true }],
     ['Is there a dog?', { asks: [], states: {}, otherQuestion: 'Is there a dog?' }],
     ['City Cabs, how can I help?', { asks: [], states: {} }],
