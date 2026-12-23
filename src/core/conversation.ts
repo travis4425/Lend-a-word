@@ -51,7 +51,9 @@ export class Conversation {
       case 'calleeJoined':
         if (this.phase !== 'dialing') return [];
         this.phase = 'talking';
-        return [business(requestForBusiness(this.facts.allConfirmed())), ...this.flush()];
+        // The request holds every confirmed detail, so only changes still being checked stay owed.
+        this.facts.allConfirmed().forEach((f) => this.owed.delete(f.slot));
+        return [business(requestForBusiness(this.facts.allConfirmed()))];
       case 'callee':
         return this.phase === 'talking' ? this.onCallee(event.intent, event.raw) : [];
       case 'calleeLeft':

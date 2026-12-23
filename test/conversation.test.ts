@@ -181,6 +181,15 @@ describe('things that go wrong between the two lines', () => {
     expect(said(them(c, 'So that is Tuesday.'), 'callee')).not.toContain('right');
   });
 
+  it('does not talk over an open question when the company picks up', () => {
+    const c = new Conversation();
+    ['hospital Tuesday', 'yes', 'two', 'yes', '15 Oak Street', 'yes', 'yes', 'no Thursday'].forEach((t) => me(c, t));
+    const out = c.handle({ type: 'calleeJoined' });
+    expect(said(out, 'caller')).toBe('');
+    expect(said(out, 'callee')).not.toMatch(/Tuesday|Thursday/);
+    expect(said(me(c, 'yes'), 'callee')).toContain('The day is Thursday');
+  });
+
   it('does not take an early yes as an answer', () => {
     const c = inCall();
     them(c, 'The taxi is booked.');
