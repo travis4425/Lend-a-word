@@ -1,0 +1,138 @@
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import twilio from 'twilio';
+import { WebSocket } from 'ws';
+import { gemini } from '../src/interpret/gemini.js';
+import { rules } from '../src/interpret/rules.js';
+import { createApp, relayTwiml } from '../src/server/app.js';
+import { loadConfig } from '../src/server/config.js';
+
+const servers: ReturnType<typeof createApp>[] = [];
+afterEach(() => {
+  servers.splice(0).forEach((s) => {
+    s.closeAllConnections();
+    s.close();
+  });
+});
+
+async function start(env: Record<string, string>): Promise<string> {
+  const server = createApp({ config: loadConfig(env), interpreter: rules, taxiDelayMs: 5 });
+  servers.push(server);
+  await new Promise<void>((r) => server.listen(0, r));
+  return `localhost:${(server.address() as AddressInfo).port}`;
+}
+
+interface State {
+  type: string;
+  token?: string;
+  phase?: string;
+  outcome?: string | null;
+  transcript?: { side: string; by: string; text: string }[];
+}
+
+function phone(url: string, headers = {}) {
+  const ws = new WebSocket(url, { headers });
+  const inbox: State[] = [];
+  ws.on('message', (d) => inbox.push(JSON.parse(d.toString()) as State));
+  const hear = (text: string) =>
+    vi.waitFor(() => expect(inbox.some((m) => m.token?.includes(text))).toBe(true), { timeout: 2000 });
+  const say = (voicePrompt: string) => ws.send(JSON.stringify({ type: 'prompt', voicePrompt, last: true }));
+  return { ws, inbox, hear, say };
+}
+
+describe('a whole call in the simulator', () => {
+  it('books a taxi with the pretend company', async () => {
+    const host = await start({ SIMULATOR: 'on' });
+    const p = phone(`ws://${host}/sim`);
+    await p.hear('Where do you want to go?');
+    p.say('Taxi... hospital... Tuesday');
+    await p.hear('Taxi to the hospital. Tuesday. Yes or no?');
+    p.ws.send(JSON.stringify({ type: 'dtmf', digit: '1' }));
+    await p.hear('What time?');
+    p.say('Ten... no no... two');
+    await p.hear("2 o'clock. Yes or no?");
+    p.say('yes');
+    await p.hear('pick you up?');
+    p.say('Fif... fifteen... Oak... Street');
+    await p.hear('15 Oak Street. Yes or no?');
+    p.say('yes');
+    await p.hear('Shall I call?');
+    p.say('yes');
+    await p.hear('wheelchair taxi? Yes or no?');
+    p.say('no');
+    await p.hear('Is that good?');
+    p.say('yes');
+    await p.hear('Done.');
+
+    const last = p.inbox.filter((m) => m.type === 'state').at(-1);
+    expect(last?.outcome).toBe('booked');
+    const toTaxi = last?.transcript?.filter((t) => t.side === 'callee' && t.by === 'assistant').map((t) => t.text) ?? [];
+    expect(toTaxi[0]).toContain("I'm an AI assistant");
+    expect(toTaxi.join(' ')).toContain("Sorry, that is not right. The time is 2 o'clock.");
+    expect(toTaxi.join(' ')).not.toContain("10 o'clock");
+    p.ws.close();
+  });
+});
+
+describe('protection', () => {
+  it('keeps the simulator closed unless it is switched on', async () => {
+    const host = await start({});
+    const ws = new WebSocket(`ws://${host}/sim`);
+    await expect(new Promise((_, no) => ws.on('error', no))).rejects.toThrow('403');
+  });
+
+  it('refuses webhooks and sockets that Twilio did not sign', async () => {
+    const env = { PUBLIC_HOST: 'app.example', TWILIO_AUTH_TOKEN: 'test-token' };
+    const host = await start(env);
+    expect((await fetch(`http://${host}/twiml/incoming`, { method: 'POST' })).status).toBe(403);
+    const ws = new WebSocket(`ws://${host}/relay`, { headers: { 'x-twilio-signature': 'wrong' } });
+    await expect(new Promise((_, no) => ws.on('error', no))).rejects.toThrow('403');
+  });
+
+  it('accepts a signed Conversation Relay socket', async () => {
+    const env = { PUBLIC_HOST: 'app.example', TWILIO_AUTH_TOKEN: 'test-token' };
+    const host = await start(env);
+    const signature = twilio.getExpectedTwilioSignature('test-token', 'wss://app.example/relay', {});
+    const p = phone(`ws://${host}/relay`, { 'x-twilio-signature': signature });
+    await new Promise((r) => p.ws.on('open', r));
+    p.ws.send(JSON.stringify({ type: 'setup', customParameters: { side: 'caller' } }));
+    await p.hear('Where do you want to go?');
+    p.ws.close();
+  });
+
+  it('says it is busy above the limit', async () => {
+    const host = await start({ SIMULATOR: 'on', MAX_CALLS_PER_DAY: '1' });
+    const first = phone(`ws://${host}/sim`);
+    await first.hear('Where');
+    await phone(`ws://${host}/sim`).hear('all lines are busy');
+  });
+
+  it('lets the caller pause longer than the company', () => {
+    const config = loadConfig({ PUBLIC_HOST: 'app.example' });
+    expect(relayTwiml(config, { side: 'caller' })).toContain('speechTimeout="4000"');
+    expect(relayTwiml(config, { side: 'callee' })).not.toContain('speechTimeout');
+  });
+});
+
+describe('model reader', () => {
+  const reply = (value: object) =>
+    vi.fn(async () => Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }] }));
+
+  it('uses the model for meaning and skips it for a plain yes', async () => {
+    const fetch = reply({ answer: 'none', cancel: false, facts: [{ slot: 'destination', value: 'the lake' }] });
+    const reader = gemini({ apiKey: 'k', model: 'm', fetch: fetch as unknown as typeof globalThis.fetch });
+    expect(await reader.caller('water... big water... go', undefined)).toEqual({ facts: { destination: 'the lake' } });
+    expect(await reader.caller('yes', 'Yes or no?')).toEqual({ yesNo: 'yes', facts: {} });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to rules when the model fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetch = vi.fn(async () => new Response('', { status: 429 }));
+    const reader = gemini({ apiKey: 'k', model: 'm', fetch: fetch as unknown as typeof globalThis.fetch });
+    expect((await reader.caller('hospital Tuesday please now', undefined)).facts).toEqual({
+      destination: 'the hospital',
+      date: 'Tuesday',
+    });
+  });
+});

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lend a Word: practice call</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Lend a Word</h1>
+  <p>Say a few words. The assistant checks them with you, then makes the call.</p>
+</header>
+<main>
+  <section class="line" aria-labelledby="caller-title">
+    <h2 id="caller-title">The caller</h2>
+    <ol id="caller-log" class="log" aria-live="polite"></ol>
+    <form id="caller-form">
+      <label for="caller-text">Speak as the caller</label>
+      <div class="row"><input id="caller-text" autocomplete="off" maxlength="300" placeholder="Taxi... hospital... Tuesday"><button>Say it</button></div>
+    </form>
+    <div class="row keys"><button type="button" id="yes">1 Yes</button><button type="button" id="no">2 No</button></div>
+  </section>
+  <section class="facts" aria-labelledby="facts-title">
+    <h2 id="facts-title">What the company may hear</h2>
+    <ul id="facts"></ul>
+    <p id="status" role="status">Not started</p>
+    <fieldset>
+      <legend>Taxi company</legend>
+      <label><input type="radio" name="taxi" value="pretend" checked> Pretend company answers</label>
+      <label><input type="radio" name="taxi" value="human"> I answer as the company</label>
+    </fieldset>
+    <label><input type="checkbox" id="aloud"> Read the assistant aloud to the caller</label>
+    <button type="button" id="start">Start a practice call</button>
+    <p class="note">Practice only. No real taxi is called. Use made-up details.</p>
+  </section>
+  <section class="line" aria-labelledby="callee-title">
+    <h2 id="callee-title">The taxi company</h2>
+    <ol id="callee-log" class="log" aria-live="off"></ol>
+    <form id="callee-form" hidden>
+      <label for="callee-text">Speak as the company</label>
+      <div class="row"><input id="callee-text" autocomplete="off" maxlength="300" placeholder="Is it for one person?"><button>Say it</button></div>
+    </form>
+  </section>
+</main>
+<script src="app.js" type="module"></script>
+</body>
+</html>
