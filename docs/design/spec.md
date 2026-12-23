@@ -12,10 +12,10 @@
 | 2 | Hỏi từng câu ngắn; trả lời bằng lời hoặc phím 1, 2 | Test cuộc gọi trọn vẹn qua được | Đạt trong giả lập |
 | 3 | Hãng không nghe điều chưa xác nhận | 3000 cuộc gọi ngẫu nhiên không vi phạm | Đạt |
 | 4 | Hãng hỏi điều mới thì xin chờ, hỏi lại người gọi | Câu "wheelchair" và câu ngoài danh sách | Đạt trong giả lập |
-| 5 | "No" cắt ngang câu ở đầu dây bên kia | Câu đang đọc dừng dưới 1 giây | Chưa đo, cần Conversation Relay |
+| 5 | "No" cắt ngang câu ở đầu dây bên kia | Câu đang đọc dừng dưới 1 giây | Mã đã nghe từng phần câu để dừng sớm; chưa đo, cần Conversation Relay |
 | 6 | Hãng đọc sai thì tự sửa | Hãng giả lập đọc sai giờ | Đạt trong giả lập |
 | 7 | Chỉ chốt khi người gọi đồng ý kết quả | Trạng thái `booked` chỉ có sau "yes" | Đạt |
-| 8 | Có trần tiền | Giới hạn giây, số cuộc cùng lúc, số cuộc mỗi ngày | Đạt |
+| 8 | Có trần tiền | Giới hạn giây, số cuộc cùng lúc, mỗi ngày và mỗi số gọi đến | Đạt |
 
 **Không làm:** phòng khám, chẩn đoán, trị liệu, cấp cứu, tài khoản, nhiều ngôn ngữ, app di động.
 
@@ -23,10 +23,16 @@
 
 | Nguy cơ | Cách chặn |
 |---|---|
-| Người lạ gọi webhook hoặc socket | Kiểm chữ ký Twilio |
+| Người lạ gọi webhook hoặc socket | Kiểm chữ ký Twilio; mỗi socket cần một vé dùng một lần, gắn với đúng cuộc gọi |
 | Gọi nhầm người thật | Chỉ gọi `TAXI_NUMBER`; để trống thì dùng hãng giả lập |
-| Tốn tiền | Trần giây, trần cuộc gọi |
+| Tốn tiền | Trần giây, trần cuộc gọi, trần lượt nói; trang tập và điện thoại đếm riêng |
 | Lời nói chứa lệnh cho model | Model chỉ trả dữ liệu theo khuôn, không viết câu nói ra |
 | Lộ tình trạng sức khỏe | Chỉ nói "needs extra time to speak", không nói "stroke" |
 | Dữ liệu cá nhân gửi cho Gemini miễn phí | Chỉ dùng thông tin bịa khi thử |
 | Lưu lời thoại | Không ghi ra đĩa hay log, xóa khỏi bộ nhớ sau cuộc gọi |
+
+## Phải đo khi có cuộc gọi thật
+
+1. Từ lúc nói "No" đến lúc đầu dây bên kia im: mục tiêu dưới 1 giây.
+2. Lời "yes" nói trước câu hỏi nhưng đến máy chủ sau: khoảng lặng chờ 4 giây có thể làm app hiểu nhầm là câu trả lời. App đang ước lượng thời gian nghe là 45 ms mỗi chữ cái, cần chỉnh theo số đo.
+3. Tin nhắn từng phần (`last: false`) chứa cả câu hay chỉ phần mới: tài liệu Twilio không nói rõ.

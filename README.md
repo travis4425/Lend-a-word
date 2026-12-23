@@ -12,7 +12,7 @@ The conversation, the practice page and a pretend taxi company work. The Twilio 
 
 ## Try it
 
-You need Node.js 20 or newer. This costs nothing and calls nobody.
+You need Node.js 22.1 or newer. This costs nothing and calls nobody.
 
 ```sh
 npm install
@@ -38,6 +38,7 @@ flowchart LR
 - A language model may only guess what was meant. It never writes words that are spoken.
 - Sentences for the company are fixed text filled with confirmed facts.
 - If the company asks something new, the assistant puts it on hold and asks the caller.
+- An answer counts only if the caller could have heard the question.
 - "No" from the caller cuts off the sentence on the other line.
 - If the company reads a detail back wrong, the assistant corrects it.
 
