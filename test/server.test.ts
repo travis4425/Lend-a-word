@@ -105,6 +105,37 @@ describe('timing between the two lines', () => {
     c.release();
   });
 
+  it('a yes before the question was heard does not count', async () => {
+    const session = new Session('s', { interpreter: rules, dial: () => {}, msPerLetter: 20 });
+    session.attach('caller', { say: () => {}, hangUp: () => {} });
+    await session.idle();
+    session.heard('caller', 'hospital Tuesday');
+    await session.idle();
+    session.key('1');
+    await session.idle();
+    expect(session.conversation.facts.allConfirmed()).toEqual([]);
+    await new Promise((r) => setTimeout(r, 1000));
+    session.key('1');
+    await session.idle();
+    expect(session.conversation.facts.allConfirmed()).toHaveLength(2);
+  });
+
+  it('an approval still being read is void once the caller hangs up', async () => {
+    let dialled = false;
+    const slow = { ...rules, caller: async (t: string, q?: string) => (await new Promise((r) => setTimeout(r, 20)), rules.caller(t, q)) };
+    const session = new Session('s', { interpreter: slow, dial: () => void (dialled = true) });
+    session.attach('caller', { say: () => {}, hangUp: () => {} });
+    for (const t of ['hospital Tuesday', 'yes', 'two', 'yes', '15 Oak Street', 'yes']) {
+      session.heard('caller', t);
+      await session.idle();
+    }
+    session.heard('caller', 'yes');
+    session.left('caller');
+    await session.idle();
+    expect(dialled).toBe(false);
+    expect(session.outcome).toBe('failed');
+  });
+
   it('two yeses in a row answer only the question that was heard', async () => {
     const c = call();
     await c.session.idle();
@@ -130,15 +161,46 @@ describe('protection', () => {
     await expect(new Promise((_, no) => ws.on('error', no))).rejects.toThrow('403');
   });
 
-  it('accepts a signed Conversation Relay socket', async () => {
-    const env = { PUBLIC_HOST: 'app.example', TWILIO_AUTH_TOKEN: 'test-token' };
-    const host = await start(env);
+  const live = { PUBLIC_HOST: 'app.example', TWILIO_AUTH_TOKEN: 'test-token' };
+
+  async function webhook(host: string, body: Record<string, string>): Promise<string> {
+    const signature = twilio.getExpectedTwilioSignature('test-token', 'https://app.example/twiml/incoming', body);
+    const res = await fetch(`http://${host}/twiml/incoming`, {
+      method: 'POST',
+      headers: { 'x-twilio-signature': signature },
+      body: new URLSearchParams(body),
+    });
+    return res.text();
+  }
+
+  async function relay(host: string, xml: string, callSid: string) {
     const signature = twilio.getExpectedTwilioSignature('test-token', 'wss://app.example/relay', {});
     const p = phone(`ws://${host}/relay`, { 'x-twilio-signature': signature });
     await new Promise((r) => p.ws.on('open', r));
-    p.ws.send(JSON.stringify({ type: 'setup', customParameters: { side: 'caller' } }));
-    await p.hear('Where do you want to go?');
-    p.ws.close();
+    const ticket = xml.match(/name="ticket" value="([^"]+)"/)?.[1] ?? '';
+    p.ws.send(JSON.stringify({ type: 'setup', callSid, customParameters: { ticket } }));
+    return p;
+  }
+
+  it('lets one signed webhook open one socket, for its own call only', async () => {
+    const host = await start(live);
+    const closed = (p: ReturnType<typeof phone>) => new Promise((r) => p.ws.on('close', r));
+    await closed(await relay(host, '', 'CA1'));
+    await closed(await relay(host, await webhook(host, { CallSid: 'CA1', From: '+1' }), 'CA2'));
+    const xml = await webhook(host, { CallSid: 'CA1', From: '+1' });
+    await (await relay(host, xml, 'CA1')).hear('Where do you want to go?');
+    await closed(await relay(host, xml, 'CA1'));
+  });
+
+  it('refuses a caller who calls too often', async () => {
+    const host = await start({ ...live, MAX_CALLS_PER_CALLER: '1' });
+    expect(await webhook(host, { CallSid: 'CA1', From: '+1' })).toContain('<ConversationRelay');
+    expect(await webhook(host, { CallSid: 'CA2', From: '+1' })).toContain('<Say>');
+    expect(await webhook(host, { CallSid: 'CA3', From: '+2' })).toContain('<ConversationRelay');
+  });
+
+  it('does not start with half a phone setup', () => {
+    expect(() => loadConfig({ TAXI_NUMBER: '+15550100' })).toThrow('Needed when TAXI_NUMBER is set');
   });
 
   it('says it is busy above the limit', async () => {
@@ -165,20 +227,16 @@ describe('protection', () => {
   });
 
   it('keeps the phone line open when the practice page is used up', async () => {
-    const env = { SIMULATOR: 'on', MAX_CALLS_PER_DAY: '1', PUBLIC_HOST: 'app.example', TWILIO_AUTH_TOKEN: 'test-token' };
-    const host = await start(env);
+    const host = await start({ ...live, SIMULATOR: 'on', MAX_CALLS_PER_DAY: '1' });
     await phone(`ws://${host}/sim`).hear('Where');
-    const signature = twilio.getExpectedTwilioSignature('test-token', 'wss://app.example/relay', {});
-    const p = phone(`ws://${host}/relay`, { 'x-twilio-signature': signature });
-    await new Promise((r) => p.ws.on('open', r));
-    p.ws.send(JSON.stringify({ type: 'setup' }));
-    await p.hear('Where do you want to go?');
+    const xml = await webhook(host, { CallSid: 'CA1', From: '+1' });
+    await (await relay(host, xml, 'CA1')).hear('Where do you want to go?');
   });
 
   it('lets the caller pause longer than the company', () => {
     const config = loadConfig({ PUBLIC_HOST: 'app.example' });
-    expect(relayTwiml(config, { side: 'caller' })).toContain('speechTimeout="4000"');
-    expect(relayTwiml(config, { side: 'callee' })).not.toContain('speechTimeout');
+    expect(relayTwiml(config, 'caller', 't')).toContain('speechTimeout="4000"');
+    expect(relayTwiml(config, 'callee', 't')).not.toContain('speechTimeout');
   });
 });
 
@@ -192,6 +250,14 @@ describe('model reader', () => {
     expect(await reader.caller('water... big water... go', undefined)).toEqual({ facts: { destination: 'the lake' } });
     expect(await reader.caller('yes', 'Yes or no?')).toEqual({ yesNo: 'yes', facts: {} });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let the model say yes for the caller', async () => {
+    const fetch = reply({ answer: 'yes', cancel: false, facts: [] });
+    const reader = gemini({ apiKey: 'k', model: 'm', fetch: fetch as unknown as typeof globalThis.fetch });
+    expect((await reader.caller('the big red thing', 'Yes or no?')).yesNo).toBeUndefined();
+    expect((await reader.caller('yes well no I mean', 'Yes or no?')).yesNo).toBe('no');
+    expect((await reader.caller('that would be fine', 'Yes or no?')).yesNo).toBe('yes');
   });
 
   it('falls back to rules when the model fails', async () => {

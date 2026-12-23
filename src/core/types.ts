@@ -33,6 +33,8 @@ export type Event =
   | { type: 'callerJoined' }
   /** `stale`: spoken before the caller could hear the question that is open now. */
   | { type: 'caller'; intent: CallerIntent; stale?: boolean }
+  /** The caller began to object. The rest of the sentence follows as a `caller` event. */
+  | { type: 'objecting' }
   | { type: 'calleeJoined' }
   | { type: 'callee'; intent: CalleeIntent; raw: string }
   | { type: 'calleeLeft' }

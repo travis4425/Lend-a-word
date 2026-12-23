@@ -97,7 +97,8 @@ describe('during the call', () => {
     me(c, 'No! Four!');
     const out = them(c, 'You are booked.');
     expect(c.pending?.kind).toBe('confirm');
-    expect(said(out, 'callee')).toContain('One moment');
+    expect(said(out, 'callee')).toBe('');
+    expect(out).not.toContainEqual(expect.objectContaining({ type: 'finished' }));
   });
 
   it('finishes only when the caller accepts', () => {
@@ -155,6 +156,9 @@ describe('the rule: the business never hears an unconfirmed detail', () => {
         if (event.type === 'caller' && !event.stale && event.intent.yesNo === 'yes') offered.forEach((m) => approved.add(m));
         for (const e of c.handle(event)) {
           if (e.type !== 'say') continue;
+          if (e.to === 'callee' && event.type === 'callee' && e.text.includes('that is right.')) {
+            Object.values(event.intent.states).forEach((m) => expect(approved).toContain(m));
+          }
           const markers = e.text.toLowerCase().match(/value\d+x/g) ?? [];
           if (e.to === 'caller') {
             offered = e.text.includes('Yes or no?') ? markers : [];
@@ -193,7 +197,7 @@ describe('things that go wrong between the two lines', () => {
   it('does not take an early yes as an answer', () => {
     const c = inCall();
     them(c, 'The taxi is booked.');
-    expect(early(c, 'yes')).toEqual([]);
+    expect(said(early(c, 'yes'), 'caller')).toContain('Is that good? Yes or no?');
     expect(c.phase).toBe('talking');
     expect(me(c, 'yes')).toContainEqual({ type: 'finished', outcome: 'booked' });
   });
@@ -209,7 +213,7 @@ describe('things that go wrong between the two lines', () => {
     const c = inCall();
     them(c, 'Do you need a wheelchair taxi?');
     const out = early(c, 'no');
-    expect(said(out, 'callee')).toContain('One moment');
+    expect(said(out, 'callee')).toBe('');
     expect(said(out, 'caller')).toContain('What should change?');
     expect(c.facts.confirmed('wheelchair')).toBeUndefined();
   });
@@ -227,5 +231,55 @@ describe('things that go wrong between the two lines', () => {
     expect(said(out, 'callee')).toContain('do not book');
     expect(said(out, 'caller')).toContain('Nothing is booked');
     expect(out.filter((e) => e.type === 'hangUp').map((e) => e.to)).toEqual(['callee', 'caller']);
+  });
+
+  it('requests nothing when the caller said no while the phone was ringing', () => {
+    const c = new Conversation();
+    ['hospital Tuesday', 'yes', 'two', 'yes', '15 Oak Street', 'yes', 'yes'].forEach((t) => me(c, t));
+    expect(said(me(c, 'no'), 'caller')).toContain('What should change?');
+    const joined = said(c.handle({ type: 'calleeJoined' }), 'callee');
+    expect(joined).toContain('One moment');
+    expect(joined).not.toMatch(/taxi|hospital/);
+    expect(said(them(c, 'Where do you want to go?'), 'callee')).toBe('');
+    expect(said(me(c, 'no'), 'callee')).toContain('would like to book a taxi. The destination is the hospital');
+  });
+
+  it('answers nothing for the caller while they object', () => {
+    const c = inCall();
+    me(c, 'no');
+    expect(said(them(c, 'Where are you going?'), 'callee')).toBe('');
+    expect(said(me(c, 'no'), 'callee')).toContain('The destination is the hospital');
+  });
+
+  it('reads "yes, no" and "Tuesday, no" as a no', () => {
+    const c = new Conversation();
+    me(c, 'Tuesday');
+    me(c, 'yes... no');
+    expect(c.facts.confirmed('date')).toBeUndefined();
+    me(c, 'Tuesday');
+    me(c, 'Tuesday... no');
+    expect(c.facts.confirmed('date')).toBeUndefined();
+  });
+
+  it('keeps a second question until the first is answered', () => {
+    const c = inCall();
+    them(c, 'Do you need a wheelchair taxi?');
+    them(c, 'Will you be paying cash?');
+    const out = me(c, 'no');
+    expect(said(out, 'callee')).toContain('No wheelchair access is needed');
+    expect(said(out, 'caller')).toContain('They ask: Will you be paying cash?');
+    expect(said(me(c, 'yes'), 'callee')).toContain('The customer says yes');
+  });
+
+  it('sends one text per side, because a newer text cuts off the older', () => {
+    const out = them(inCall(), 'Where are you going? Is there a dog?');
+    expect(out.filter((e) => e.type === 'say' && e.to === 'callee')).toHaveLength(1);
+  });
+
+  it('stops the company line on the first sound of a no, and goes on if it was nothing', () => {
+    const c = inCall();
+    expect(c.handle({ type: 'objecting' })).toEqual([expect.objectContaining({ to: 'callee', urgent: true })]);
+    expect(c.handle({ type: 'objecting' })).toEqual([]);
+    expect(said(me(c, 'the thing'), 'callee')).toContain('Please go on');
   });
 });

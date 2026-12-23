@@ -21,6 +21,13 @@ const schema = z.object({
   MAX_CALL_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
   MAX_CALLS_AT_ONCE: z.coerce.number().int().min(1).max(50).default(5),
   MAX_CALLS_PER_DAY: z.coerce.number().int().min(1).default(40),
+  MAX_CALLS_PER_CALLER: z.coerce.number().int().min(1).default(10),
+}).superRefine((c, ctx) => {
+  if (!c.TAXI_NUMBER) return;
+  // Half a setup must not quietly fall back to a pretend booking.
+  for (const key of ['PUBLIC_HOST', 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_NUMBER'] as const) {
+    if (!c[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'Needed when TAXI_NUMBER is set' });
+  }
 });
 
 export type Config = z.infer<typeof schema>;
