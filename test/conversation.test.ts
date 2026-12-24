@@ -121,11 +121,14 @@ describe('the rule: the business never hears an unconfirmed detail', () => {
   it('holds over 3000 random calls', () => {
     let seed = 7;
     const random = (n: number) => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
-      return Math.floor((seed / 2147483648) * n);
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
     };
     let marker = 0;
     let spoken = 0;
+    let bookings = 0;
     const someFacts = (): FactMap =>
       Object.fromEntries(
         Array.from({ length: random(3) }, () => SLOTS[random(5)]).map((s) => [s, `value${marker++}x`]),
@@ -135,6 +138,8 @@ describe('the rule: the business never hears an unconfirmed detail', () => {
       // Kept apart from the app's own bookkeeping: what the caller was read, and then said yes to.
       const approved = new Set<string>();
       let offered: string[] = [];
+      let words = 0;
+      let question = '';
       for (let step = 0; step < 40 && c.phase !== 'done'; step++) {
         const roll = random(12);
         const intent: CallerIntent = {
@@ -150,11 +155,19 @@ describe('the rule: the business never hears an unconfirmed detail', () => {
               ? { type: 'calleeJoined' }
               : {
                   type: 'callee',
-                  raw: 'something',
-                  intent: { asks: [SLOTS[random(7)] ?? 'date'], states: someFacts(), booked: random(6) === 0 },
+                  raw: `words${(words += 1)}w`,
+                  intent:
+                    random(2) === 0
+                      ? { asks: [], states: {}, booked: random(3) > 0 }
+                      : { asks: [SLOTS[random(7)] ?? 'date'], states: someFacts(), booked: random(6) === 0 },
                 };
         if (event.type === 'caller' && !event.stale && event.intent.yesNo === 'yes') offered.forEach((m) => approved.add(m));
         for (const e of c.handle(event)) {
+          // Agreeing covers only what was read out, so nothing they said last may be missing from it.
+          if (e.type === 'finished' && e.outcome === 'booked') {
+            bookings++;
+            expect(question).toContain(`words${words}w`);
+          }
           if (e.type !== 'say') continue;
           if (e.to === 'callee' && event.type === 'callee' && e.text.includes('that is right.')) {
             Object.values(event.intent.states).forEach((m) => expect(approved).toContain(m));
@@ -162,6 +175,7 @@ describe('the rule: the business never hears an unconfirmed detail', () => {
           const markers = e.text.toLowerCase().match(/value\d+x/g) ?? [];
           if (e.to === 'caller') {
             offered = e.text.includes('Yes or no?') ? markers : [];
+            if (e.text.includes('Is that good?')) question = e.text;
             continue;
           }
           for (const m of markers) {
@@ -172,6 +186,7 @@ describe('the rule: the business never hears an unconfirmed detail', () => {
       }
     }
     expect(spoken).toBeGreaterThan(1000);
+    expect(bookings).toBeGreaterThan(20);
   });
 });
 
@@ -281,5 +296,95 @@ describe('things that go wrong between the two lines', () => {
     expect(c.handle({ type: 'objecting' })).toEqual([expect.objectContaining({ to: 'callee', urgent: true })]);
     expect(c.handle({ type: 'objecting' })).toEqual([]);
     expect(said(me(c, 'the thing'), 'callee')).toContain('Please go on');
+  });
+});
+
+describe('what was really booked', () => {
+  const outcome = (effects: Effect[]) => effects.flatMap((e) => (e.type === 'finished' ? [e.outcome] : []))[0];
+
+  it('asks again when the company adds something after "booked"', () => {
+    const c = inCall();
+    them(c, 'The taxi is booked.');
+    const heard = c.pending;
+    expect(said(them(c, "It's booked for four people."), 'caller')).toBe(
+      "They said: The taxi is booked. It's booked for four people. Is that good? Yes or no?",
+    );
+    expect(c.pending).not.toBe(heard);
+    expect(outcome(me(c, 'yes'))).toBe('booked');
+  });
+
+  it('does not ask again for a polite word', () => {
+    const c = inCall();
+    them(c, 'The taxi is booked.');
+    expect(them(c, 'Sure, no problem. Take your time.')).toEqual([]);
+    expect(outcome(me(c, 'yes'))).toBe('booked');
+  });
+
+  it('takes the question back when the company then says a wrong detail', () => {
+    const c = inCall();
+    them(c, 'The taxi is booked.');
+    const out = them(c, 'So that is Wednesday.');
+    expect(said(out, 'callee')).toBe('Sorry, that is not right. The day is Tuesday.');
+    expect(said(out, 'caller')).toContain('They got something wrong');
+    expect(outcome(me(c, 'yes'))).toBeUndefined();
+    expect(said(them(c, 'Sorry. Tuesday. It is booked.'), 'caller')).toContain('Is that good?');
+  });
+
+  it('asks an extra question first, then whether the booking is good', () => {
+    const c = inCall();
+    expect(said(them(c, 'It is booked. Shall we send a text?'), 'caller')).toContain('They ask: Shall we send a text?');
+    expect(said(me(c, 'no'), 'caller')).toContain('Is that good? Yes or no?');
+    expect(outcome(me(c, 'yes'))).toBe('booked');
+  });
+
+  it('asks for a missing detail even when they say it is booked', () => {
+    const c = inCall();
+    expect(said(them(c, 'It is booked. How many people?'), 'caller')).toContain('How many people?');
+  });
+
+  it('does not take a promise for a booking', () => {
+    const c = inCall();
+    expect(them(c, 'I will get that booked for you.')).toEqual([]);
+    expect(outcome(me(c, 'yes'))).toBeUndefined();
+    const out = c.handle({ type: 'calleeLeft' });
+    expect(outcome(out)).toBe('unsure');
+    expect(said(out, 'caller')).toContain('Please check with them');
+  });
+
+  it('never says that nothing is booked once the company said it was', () => {
+    const wrongDay = inCall();
+    them(wrongDay, 'Your taxi is booked for Wednesday.');
+    expect(outcome(wrongDay.handle({ type: 'calleeLeft' }))).toBe('unsure');
+
+    for (const type of ['timeUp', 'callerLeft'] as const) {
+      const c = inCall();
+      them(c, 'The taxi is booked.');
+      const out = c.handle({ type });
+      expect(outcome(out)).toBe('unsure');
+      expect(said(out, 'callee')).toContain('cancel it if you already did');
+      expect(c.summary).toContain('A taxi may be booked');
+    }
+
+    const cancelled = inCall();
+    them(cancelled, 'The taxi is booked.');
+    me(cancelled, 'cancel');
+    expect(said(me(cancelled, 'yes'), 'caller')).toBe('Okay. I asked them to cancel. Goodbye.');
+  });
+
+  it('says in the summary which change the company did not hear', () => {
+    const c = inCall();
+    them(c, 'The taxi is booked.');
+    me(c, 'no');
+    me(c, 'Thursday');
+    c.facts.confirm('date');
+    c.handle({ type: 'calleeLeft' });
+    expect(c.summary).toMatch(/They did not hear your change: Thursday\.$/);
+  });
+
+  it('keeps two addresses apart that differ by a small word', () => {
+    const c = inCall();
+    me(c, 'pick me up at 15 The Oaks Road');
+    me(c, 'yes');
+    expect(said(me(c, '15 Oaks Road'), 'caller')).toContain('15 Oaks Road. Yes or no?');
   });
 });

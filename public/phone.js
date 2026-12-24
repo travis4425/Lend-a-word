@@ -39,6 +39,7 @@ $('call').addEventListener('click', async () => {
       $('call').textContent = 'Call now';
       $('keys').hidden = true;
       if ($('line').textContent === 'Connected.') $('line').textContent = 'The call has ended.';
+      if ($('line').textContent === 'Connecting...') $('line').textContent = 'The line is busy. Please try again later.';
       phone.destroy();
     });
     $('call').textContent = 'Hang up';

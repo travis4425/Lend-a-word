@@ -37,9 +37,18 @@ export function tidy(text: string): string {
   return kept.join(' ');
 }
 
+const NEGATED = "(?:no|not|without|\\w+n't)(?: (?:need|want|require|for|a|an|any|the|include|including)){0,3}";
+
+/** "I do not need a wheelchair" becomes one word, so that neither "wheelchair" nor "not" is read alone. */
+function joinNegations(text: string): string {
+  return text
+    .replace(new RegExp(`\\b${NEGATED} wheel ?chairs?\\b`, 'g'), 'nochair')
+    .replace(new RegExp(`\\b${NEGATED} (?:return(?: (?:trip|taxi|ride))?|round trip|(?:taxi|trip|ride) back)\\b`, 'g'), 'one way');
+}
+
 function parseFacts(text: string, asked?: Slot): FactMap {
   const facts: FactMap = {};
-  let rest = text;
+  let rest = joinNegations(text);
   const take = (re: RegExp): RegExpMatchArray | null => {
     const m = rest.match(re);
     if (m) rest = rest.replace(m[0], ' ');
@@ -59,8 +68,7 @@ function parseFacts(text: string, asked?: Slot): FactMap {
     if (party) facts.passengers = String(1 + (party[0].match(new RegExp(`\\b(?:${FAMILY})\\b`, 'g')) ?? []).length);
   }
 
-  const noChair = take(/\b(?:no|without(?: a)?) wheel ?chairs?\b/);
-  if (noChair) facts.wheelchair = 'no';
+  if (take(/\bnochair\b/)) facts.wheelchair = 'no';
   else if (take(/\bwheel ?chairs?\b/) || take(/\bchair wheel\b/)) facts.wheelchair = 'yes';
 
   if (take(/\b(?:one way)\b/)) facts.returnTrip = 'no';
@@ -111,19 +119,19 @@ function askedSlot(question: string | undefined): Slot | undefined {
 }
 
 export function readCaller(raw: string, question?: string): CallerIntent {
-  const text = tidy(raw);
+  const text = joinNegations(tidy(raw));
   const asked = askedSlot(question);
   const cancel =
     /\b(cancel|forget it|never ?mind|not today|no taxi|don't call)\b/.test(text) || /^stop(?: stop)+$/.test(text);
   if (cancel) return { facts: {}, cancel: true };
 
   // "Yes, no" is a no: stopping by mistake costs a question, going on by mistake costs a wrong booking.
-  const yesNo = NO.test(text.replace(/\bno wheel ?chairs?\b/g, ' ')) ? 'no' : YES.test(text) ? 'yes' : undefined;
+  const yesNo = NO.test(text) ? 'no' : YES.test(text) ? 'yes' : undefined;
 
   // "Tuesday no Thursday": later parts repair earlier ones.
   // "Now" is what speech recognition often makes of a short "no".
   const facts: FactMap = {};
-  const parts = text.split(/\b(?:no(?! wheel ?chair)|now|not|wrong|sorry)\b/).map((p) => p.trim()).filter(Boolean);
+  const parts = text.split(/\b(?:no|now|not|wrong|sorry)\b/).map((p) => p.trim()).filter(Boolean);
   for (const part of parts) Object.assign(facts, parseFacts(part, asked));
 
   if (asked === 'passengers' && !facts.passengers) {
@@ -153,6 +161,19 @@ export function refusesBooking(raw: string): boolean {
   );
 }
 
+/** "I will get that booked" is not a booking yet. */
+export function promisesBooking(raw: string): boolean {
+  return (raw.match(/[^.?!,;]+/g) ?? []).some((part) => {
+    const text = tidy(part);
+    const later = /\b(?:once|if|when|before|until)\b.*\b(?:booked|confirmed|reserved|all set)\b/.test(text);
+    const planned =
+      /(?:\b(?:will|shall|going to|gonna|let me|let us|let's|can|could|would|should|try|trying|need to|have to|about to)|'ll)\b.*\b(?:booked|confirmed|reserved|all set)\b/.test(text);
+    // "It will be there at two and it is booked."
+    const done = /(?:\b(?:is|are|been)|'s) (?:now |all )?(?:booked|confirmed|reserved)\b/.test(text);
+    return later || (planned && !done);
+  });
+}
+
 export function readCallee(raw: string): CalleeIntent {
   let booked = false;
   const asks = new Set<Slot>();
@@ -177,7 +198,9 @@ export function readCallee(raw: string): CalleeIntent {
       otherQuestion = sentence.trim();
     }
   }
-  return { asks: [...asks], states, ...(booked && !refusesBooking(raw) ? { booked } : {}), ...(otherQuestion ? { otherQuestion } : {}) };
+  const promised = !refusesBooking(raw) && promisesBooking(raw);
+  if (promised || refusesBooking(raw)) booked = false;
+  return { asks: [...asks], states, ...(booked ? { booked } : {}), ...(promised ? { promised } : {}), ...(otherQuestion ? { otherQuestion } : {}) };
 }
 
 export const rules: Interpreter = {

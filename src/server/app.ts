@@ -25,6 +25,8 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
   let callsToday = { phone: 0, practice: 0 };
   const callsFrom = new Map<string, number>();
   const live = { phone: 0, practice: 0 };
+  /** Calls going on now, for each phone number or address, so that one visitor cannot take every line. */
+  const liveFrom = new Map<string, number>();
 
   /** One signed webhook lets in one socket, once and soon after. A copied socket signature is not enough. */
   interface Ticket {
@@ -41,15 +43,18 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
     return id;
   }
 
-  function full(kind: 'phone' | 'practice'): boolean {
+  function full(kind: 'phone' | 'practice', from: string): boolean {
     const day = new Date().toISOString().slice(0, 10);
     if (day !== today) {
       today = day;
       callsToday = { phone: 0, practice: 0 };
       callsFrom.clear();
     }
-    const perDay = kind === 'phone' ? config.MAX_CALLS_PER_DAY : config.MAX_PRACTICE_PER_DAY;
-    return live[kind] >= config.MAX_CALLS_AT_ONCE || callsToday[kind] >= perDay;
+    const [atOnce, perDay] =
+      kind === 'phone'
+        ? [config.MAX_CALLS_AT_ONCE, config.MAX_CALLS_PER_DAY]
+        : [config.MAX_PRACTICE_AT_ONCE, config.MAX_PRACTICE_PER_DAY];
+    return live[kind] >= atOnce || callsToday[kind] >= perDay || (liveFrom.get(from) ?? 0) >= MAX_AT_ONCE_PER_VISITOR;
   }
 
   const watchers = new Set<WebSocket>();
@@ -57,10 +62,10 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
     watchers.forEach((ws) => show(ws, 'state', session));
   }
 
-  function textSummary(to: string | undefined, session: Session): void {
+  function textSummary(to: string, session: Session): void {
     const { SMS_SUMMARY, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_NUMBER } = config;
     const { summary } = session.conversation;
-    if (SMS_SUMMARY !== 'on' || !summary || !to?.startsWith('+')) return;
+    if (SMS_SUMMARY !== 'on' || !summary || !to.startsWith('+')) return;
     if (session.outcome !== 'booked' && session.outcome !== 'unsure') return;
     if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_NUMBER) return;
     twilio(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
@@ -70,13 +75,14 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
 
   function open(
     kind: 'phone' | 'practice',
+    from: string,
     dial: (s: Session) => void,
     onChange?: (s: Session) => void,
-    from?: string,
   ): Session | undefined {
-    if (full(kind)) return undefined;
+    if (full(kind, from)) return undefined;
     callsToday[kind] += 1;
     live[kind] += 1;
+    liveFrom.set(from, (liveFrom.get(from) ?? 0) + 1);
     const session = new Session(randomUUID(), {
       interpreter,
       dial,
@@ -84,8 +90,11 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
       onChange,
       onEnd: (s) => {
         clearTimeout(limit);
-        textSummary(from, s);
+        if (kind === 'phone') textSummary(from, s);
         live[kind] -= 1;
+        const others = (liveFrom.get(from) ?? 1) - 1;
+        if (others > 0) liveFrom.set(from, others);
+        else liveFrom.delete(from);
         ringing.get(s.id)?.();
         ringing.delete(s.id);
         // Keep it briefly so the last sentences can still be sent.
@@ -144,11 +153,11 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
   twiml.use(express.urlencoded({ extended: false }), fromTwilio);
   twiml.post('/incoming', (req, res) => {
     const { From: from = '', CallSid: callSid = '' } = req.body as Record<string, string>;
-    const busy = full('phone');
+    const busy = full('phone', from);
     const calls = (callsFrom.get(from) ?? 0) + 1;
-    // Refused here, before the part of the call that costs more has started.
+    // Refused before it is answered, because an answered call costs money.
     if (busy || calls > config.MAX_CALLS_PER_CALLER) {
-      return void res.type('text/xml').send(`<Response><Say>${BUSY}</Say></Response>`);
+      return void res.type('text/xml').send('<Response><Reject reason="busy"/></Response>');
     }
     callsFrom.set(from, calls);
     res.type('text/xml').send(relayTwiml(config, 'caller', ticket({ side: 'caller', callSid, from })));
@@ -203,7 +212,7 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
     if (url?.pathname === '/relay' && signed(config, String(signature ?? ''), `wss://${config.PUBLIC_HOST}${req.url}`, {})) {
       accept(onRelay);
     } else if (url?.pathname === '/sim' && config.SIMULATOR === 'on') {
-      accept((ws) => onSimulator(ws, url.searchParams));
+      accept((ws) => onSimulator(ws, url.searchParams, addressOf(req, config.PROXY_HOPS)));
     } else if (url?.pathname === '/live' && config.STAFF_KEY) {
       accept(onWatcher);
     } else {
@@ -230,25 +239,34 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
       const entry = tickets.get(id);
       tickets.delete(id);
       if (!entry || entry.callSid !== setup.callSid) return ws.close();
-      const session = entry.side === 'callee' ? sessions.get(entry.session ?? '') : open('phone', dialTaxi, showWatchers, entry.from);
+      const session = entry.side === 'callee' ? sessions.get(entry.session ?? '') : open('phone', entry.from ?? '', dialTaxi, showWatchers);
       if (!session) return busy(ws);
       connect(ws, session, entry.side);
     });
   }
 
-  function onSimulator(ws: WebSocket, query: URLSearchParams): void {
+  function onSimulator(ws: WebSocket, query: URLSearchParams, from: string): void {
     if (query.get('side') === 'callee') {
       const session = sessions.get(query.get('session') ?? '');
       if (!session || session.conversation.phase !== 'dialing') return ws.close();
       return connect(ws, session, 'callee');
     }
     const human = query.get('taxi') === 'human';
-    const session = open('practice', human ? (s) => show(ws, 'dial', s) : pretend, (s) => show(ws, 'state', s));
+    const session = open('practice', from, human ? (s) => show(ws, 'dial', s) : pretend, (s) => show(ws, 'state', s));
     if (!session) return busy(ws);
     connect(ws, session, 'caller');
   }
 
   return server;
+}
+
+const MAX_AT_ONCE_PER_VISITOR = 2;
+
+/** The visitor's address as our own proxies saw it. Anything further left can be made up by the visitor. */
+export function addressOf(req: IncomingMessage, proxies: number): string {
+  const passed = String(req.headers['x-forwarded-for'] ?? '').split(',').map((a) => a.trim()).filter(Boolean);
+  const chain = [...passed, req.socket.remoteAddress ?? ''];
+  return chain[Math.max(0, chain.length - 1 - proxies)] ?? '';
 }
 
 const BUSY = 'Sorry, all lines are busy. Please call again later.';

@@ -52,11 +52,17 @@ export function factForBusiness(fact: ConfirmedFact): string {
 }
 
 /** What the caller can keep and reread. It says nothing about why the caller needed help. */
-export function summaryText(outcome: Outcome, facts: ConfirmedFact[], theySaid?: string): string {
-  if (outcome === 'cancelled' || outcome === 'failed') return 'No taxi is booked.';
-  const head = outcome === 'booked' ? 'Your taxi is booked.' : 'Please check with the taxi company. They hung up early.';
-  const details = facts.map((f) => `${shortFact(f.slot, f.value)}.`).join(' ');
-  return [head, details, theySaid].filter(Boolean).join(' ');
+export function summaryText(
+  outcome: Outcome,
+  facts: ConfirmedFact[],
+  { theySaid, untold = [] }: { theySaid?: string | undefined; untold?: ConfirmedFact[] } = {},
+): string {
+  if (outcome === 'failed') return 'No taxi is booked.';
+  if (outcome === 'cancelled') return theySaid ? 'You stopped the taxi. The company was asked to cancel it.' : 'No taxi is booked.';
+  const list = (some: ConfirmedFact[]) => some.map((f) => `${shortFact(f.slot, f.value)}.`).join(' ');
+  const head = outcome === 'booked' ? 'Your taxi is booked.' : 'Please check with the taxi company. A taxi may be booked.';
+  const late = untold.length > 0 ? `They did not hear your change: ${list(untold)}` : '';
+  return [head, list(facts.filter((f) => !untold.includes(f))), theySaid, late].filter(Boolean).join(' ');
 }
 
 export const INTRODUCTION =

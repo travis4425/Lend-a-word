@@ -65,9 +65,7 @@ export class Session {
 
   heard(side: Side, text: string): void {
     const speech = text.trim().slice(0, 500);
-    if (!speech || this.outcome) return;
-    this.turns += 1;
-    if (this.turns > MAX_TURNS) return this.timeUp();
+    if (!speech || !this.countTurn()) return;
     const isStale = this.questionWatch();
     this.enqueue(side, async () => {
       this.record({ side, by: 'person', text: speech });
@@ -82,7 +80,7 @@ export class Session {
   }
 
   key(digit: string): void {
-    if (digit !== '1' && digit !== '2') return;
+    if ((digit !== '1' && digit !== '2') || !this.countTurn()) return;
     const isStale = this.questionWatch();
     this.enqueue('caller', async () => {
       this.record({ side: 'caller', by: 'person', text: `(key ${digit})` });
@@ -103,13 +101,8 @@ export class Session {
       this.enqueue(side, async () => this.apply(this.conversation.handle({ type: 'calleeLeft' })));
       return;
     }
-    // The caller is gone, so nobody can confirm anything, not even what is still waiting to be read.
-    if (this.conversation.phase !== 'done') {
-      this.conversation.phase = 'done';
-      this.lines.callee?.say('The customer has left the call. Please do not book anything. Goodbye.', true);
-      this.lines.callee?.hangUp();
-      this.end('failed');
-    }
+    // At once, so that nothing still waiting to be read can count as the caller's word.
+    this.apply(this.conversation.handle({ type: 'callerLeft' }));
   }
 
   /** The call has lasted as long as it may. Both sides are told and hung up. */
@@ -126,6 +119,14 @@ export class Session {
     } while (seen.some((q) => !Object.values(this.queues).includes(q)));
   }
 
+  private countTurn(): boolean {
+    if (this.outcome) return false;
+    this.turns += 1;
+    if (this.turns <= MAX_TURNS) return true;
+    this.timeUp();
+    return false;
+  }
+
   /** Remembers the question that is open now, and tells later if an answer was meant for another one. */
   private questionWatch(): () => boolean {
     const open = this.conversation.pending;
@@ -140,6 +141,7 @@ export class Session {
   }
 
   private apply(effects: Effect[]): void {
+    if (effects.length === 0) return;
     for (const effect of effects) {
       switch (effect.type) {
         case 'say':
