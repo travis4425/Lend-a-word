@@ -21,6 +21,25 @@ describe('halting speech (the ten sentences of the speech test, as text)', () =>
   });
 });
 
+describe('halting speech as speech recognition wrote it down', () => {
+  it.each([
+    ['Tuesday Now Thursday', { date: 'Thursday' }],
+    ['5th, 15th, Oak Street', { pickup: '15 Oak Street' }],
+    ['To people me and husband', { passengers: '2' }],
+    ['people, me, son, daughter', { passengers: '3' }],
+    ['Dr. Taxi Friday', { destination: 'the doctor', date: 'Friday' }],
+    ['Now, no wheelchair.', { wheelchair: 'no' }],
+    ['Yes. No wheelchair.', { wheelchair: 'no' }],
+    ['the 5th', {}],
+  ])('%s', (heard, facts) => {
+    expect(readCaller(heard).facts).toEqual(facts);
+  });
+
+  it('does not make a time of half an address', () => {
+    expect(readCaller('fifteen', 'Where should the taxi pick you up?').facts).toEqual({});
+  });
+});
+
 describe('caller answers', () => {
   it('hears yes and no', () => {
     expect(readCaller('Yes').yesNo).toBe('yes');

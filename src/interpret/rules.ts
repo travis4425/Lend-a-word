@@ -22,6 +22,7 @@ export function tidy(text: string): string {
     .toLowerCase()
     .replace(/[’]/g, "'")
     .replace(/(\d+):00\b/g, '$1')
+    .replace(/\bdr\b\.?/g, 'doctor')
     .replace(/[^a-z0-9:' -]+/g, ' ')
     .split(/\s+/)
     .filter((w) => w && !/^(um+|uh+|er+|erm|hmm+|like)$/.test(w));
@@ -45,12 +46,18 @@ function parseFacts(text: string, asked?: Slot): FactMap {
     return m;
   };
 
-  const address = take(new RegExp(`\\b(\\d{1,5}(?: [a-z]+){1,3}? (?:${STREET}))\\b`));
-  if (address?.[1]) facts[asked === 'destination' ? 'destination' : 'pickup'] = titleCase(address[1]);
+  // Speech recognition may write "fif... fifteen Oak Street" as "5th, 15th, Oak Street".
+  const address = take(new RegExp(`\\b(?:\\d{1,2}(?:st|nd|rd|th) )?(\\d{1,5})(?:st|nd|rd|th)?((?: [a-z]+){1,3}? (?:${STREET}))\\b`));
+  if (address) facts[asked === 'destination' ? 'destination' : 'pickup'] = titleCase(`${address[1]}${address[2]}`);
 
   const people = take(/\b(\d{1,2}) (?:people|persons?|passengers?|of us)\b/);
   if (people?.[1]) facts.passengers = people[1];
   else if (take(/\b(?:just me|only me|alone)\b/)) facts.passengers = '1';
+  else if (take(/\bto people\b/)) facts.passengers = '2';
+  else {
+    const party = take(new RegExp(`\\b(?:people )?me(?: and)?(?: my)? (?:${FAMILY})(?:(?: and)?(?: my)? (?:${FAMILY}))*\\b(?! (?:home|house|place))`));
+    if (party) facts.passengers = String(1 + (party[0].match(new RegExp(`\\b(?:${FAMILY})\\b`, 'g')) ?? []).length);
+  }
 
   const noChair = take(/\b(?:no|without(?: a)?) wheel ?chairs?\b/);
   if (noChair) facts.wheelchair = 'no';
@@ -70,7 +77,10 @@ function parseFacts(text: string, asked?: Slot): FactMap {
   const day = take(new RegExp(`\\b(?:(next) )?(${DAYS})\\b`));
   if (day?.[2]) facts.date = `${day[1] ? 'next ' : ''}${DAYS.indexOf(day[2]) < DAYS.indexOf('today') ? titleCase(day[2]) : day[2]}`;
 
-  const clock = take(/\b(\d{1,2}(?::\d{2})?)(?: o'?clock)?(?: ?(am|pm|a m|p m)\b| in the (morning|afternoon|evening)\b)?/);
+  const clock = take(/\b(\d{1,2}(?::\d{2})?)(?!\d|:|st\b|nd\b|rd\b|th\b)(?: o'?clock)?(?: ?(am|pm|a m|p m)\b| in the (morning|afternoon|evening)\b)?/);
+  // "Fifteen" in answer to "Where?" is half an address, not three in the afternoon.
+  const bare = clock !== null && /^\d+$/.test(clock[0].trim());
+  if (bare && (asked === 'pickup' || asked === 'destination')) return facts;
   if (clock?.[1] && validTime(clock[1])) {
     const half = clock[2] ? ` ${clock[2].replace(' ', '')}` : clock[3] ? ` in the ${clock[3]}` : '';
     facts.time = clock[1].includes(':') || half.endsWith('m') ? `${clock[1]}${half}` : `${clock[1]} o'clock${half}`;
@@ -109,11 +119,11 @@ export function readCaller(raw: string, question?: string): CallerIntent {
 
   // "Yes, no" is a no: stopping by mistake costs a question, going on by mistake costs a wrong booking.
   const yesNo = NO.test(text.replace(/\bno wheel ?chairs?\b/g, ' ')) ? 'no' : YES.test(text) ? 'yes' : undefined;
-  if (/^no wheel ?chair/.test(text)) return { facts: { wheelchair: 'no' } };
 
   // "Tuesday no Thursday": later parts repair earlier ones.
+  // "Now" is what speech recognition often makes of a short "no".
   const facts: FactMap = {};
-  const parts = text.split(/\b(?:no|not|wrong|sorry)\b/).map((p) => p.trim()).filter(Boolean);
+  const parts = text.split(/\b(?:no(?! wheel ?chair)|now|not|wrong|sorry)\b/).map((p) => p.trim()).filter(Boolean);
   for (const part of parts) Object.assign(facts, parseFacts(part, asked));
 
   if (asked === 'passengers' && !facts.passengers) {
