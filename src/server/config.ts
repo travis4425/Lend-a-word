@@ -29,6 +29,8 @@ const schema = z.object({
   MAX_CALL_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
   MAX_CALLS_AT_ONCE: z.coerce.number().int().min(1).max(50).default(5),
   MAX_CALLS_PER_DAY: z.coerce.number().int().min(1).default(40),
+  /** Proxies in front of the server. Too low a number makes all visitors look like one caller. */
+  PROXY_HOPS: z.coerce.number().int().min(0).default(1),
   /** Practice calls are free, so they get a limit of their own. */
   MAX_PRACTICE_PER_DAY: z.coerce.number().int().min(1).default(500),
   MAX_CALLS_PER_CALLER: z.coerce.number().int().min(1).default(10),

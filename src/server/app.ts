@@ -131,7 +131,7 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
 
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  app.set('trust proxy', config.PROXY_HOPS);
   app.get('/health', (_req, res) => void res.json({ ok: true, simulator: config.SIMULATOR }));
 
   function fromTwilio(req: Request, res: Response, next: NextFunction): void {
@@ -173,7 +173,9 @@ export function createApp({ config, interpreter, taxiDelayMs }: AppOptions): Ser
     const visitor = createHmac('sha256', secret).update(req.ip ?? '').digest('hex').slice(0, 16);
     const identity = given === undefined ? `visitor_${visitor}` : 'taxi';
     const { AccessToken } = twilio.jwt;
-    const token = new AccessToken(account, key, secret, { identity, ttl: config.MAX_CALL_SECONDS + 300 });
+    // The taxi side waits for calls through a whole demo, a visitor makes one call.
+    const ttl = given === undefined ? config.MAX_CALL_SECONDS + 300 : 4 * 60 * 60;
+    const token = new AccessToken(account, key, secret, { identity, ttl });
     token.addGrant(
       new AccessToken.VoiceGrant(given === undefined ? { outgoingApplicationSid: appSid } : { incomingAllow: true }),
     );
