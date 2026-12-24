@@ -14,8 +14,8 @@
 | 4 | Hãng hỏi điều mới thì xin chờ, hỏi lại người gọi | Câu "wheelchair" và câu ngoài danh sách | Đạt trong giả lập |
 | 5 | "No" cắt ngang câu ở đầu dây bên kia | Câu đang đọc dừng dưới 1 giây | Mã đã nghe từng phần câu để dừng sớm; chưa đo, cần Conversation Relay |
 | 6 | Hãng đọc sai thì tự sửa | Hãng giả lập đọc sai giờ | Đạt trong giả lập |
-| 7 | Chỉ chốt khi người gọi đồng ý kết quả | Trạng thái `booked` chỉ có sau "yes" | Đạt |
-| 8 | Có trần tiền | Giới hạn giây, số cuộc cùng lúc, mỗi ngày và mỗi số gọi đến | Đạt |
+| 7 | Chỉ chốt khi người gọi đồng ý kết quả | Trạng thái `booked` chỉ có sau "yes" cho đúng câu hãng nói gần nhất; hãng nói thêm thì hỏi lại; lời hứa "sẽ đặt" không tính là đã đặt | Đạt |
+| 8 | Có trần tiền | Giới hạn giây, số cuộc cùng lúc, mỗi ngày và mỗi số gọi đến; một người giữ tối đa 2 đường; cuộc vượt trần bị từ chối trước khi nhấc máy nên không tốn tiền | Đạt trong test |
 | 9 | Người gọi giữ được bản tóm tắt; đội demo xem được lời thoại trực tiếp | Tóm tắt chỉ có điều đã xác nhận và lời hãng nói | Đạt trên trang tập; tin nhắn SMS chưa gửi thử |
 | 10 | Gọi được từ trình duyệt | Có vé gọi và trang gọi | Mã đã có, chưa gọi thật |
 

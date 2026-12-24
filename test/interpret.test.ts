@@ -72,3 +72,28 @@ describe('business speech', () => {
     expect(readCallee(said)).toEqual(intent);
   });
 });
+
+describe('what "no" belongs to', () => {
+  it('reads a detail that is not wanted', () => {
+    expect(readCallee('There is no return trip.').states).toEqual({ returnTrip: 'no' });
+    expect(readCallee('Without a wheelchair.').states).toEqual({ wheelchair: 'no' });
+    expect(readCaller('no taxi back')).toEqual({ facts: { returnTrip: 'no' } });
+    expect(readCaller('I do not need a wheelchair')).toEqual({ facts: { wheelchair: 'no' } });
+    expect(readCaller("don't want a return")).toEqual({ facts: { returnTrip: 'no' } });
+    expect(readCaller('Tuesday... no... return trip... wheelchair').facts.date).toBe('Tuesday');
+  });
+
+  it('tells a booking from a promise and a refusal', () => {
+    const booking = (raw: string) => {
+      const { booked, promised } = readCallee(raw);
+      return booked ? 'booked' : promised ? 'promised' : 'none';
+    };
+    expect(booking("Okay, that's booked.")).toBe('booked');
+    expect(booking("You're all set. The driver will call you.")).toBe('booked');
+    expect(booking('The driver will be there at two and it is booked.')).toBe('booked');
+    expect(booking("I'll get that booked for you.")).toBe('promised');
+    expect(booking('Let me get that confirmed.')).toBe('promised');
+    expect(booking('We will text you once it is booked.')).toBe('promised');
+    expect(booking('Sorry, we are fully booked.')).toBe('none');
+  });
+});

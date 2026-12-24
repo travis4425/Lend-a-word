@@ -25,6 +25,9 @@ export type Pending =
   | { kind: 'accept' };
 
 const MAX_MISSES = 4;
+/** Polite noises while they wait. They change nothing about the booking. */
+const JUST_POLITE =
+  /^(?:\W*\b(?:ok|okay|sure|yes|yeah|fine|great|alright|all right|no problem|of course|certainly|take your time|thanks|thank you|hello|bye|goodbye)\b)+\W*$/i;
 const HOLD = 'One moment, please. I will check with the customer.';
 
 /**
@@ -41,7 +44,10 @@ export class Conversation {
   /** Slots the business is waiting for, because it asked or because the caller changed them. */
   private readonly owed = new Set<Slot>();
   private onHold = false;
-  private bookedText: string | undefined;
+  /** What the business said about the booking, word for word. */
+  private said: string | undefined;
+  /** They say it is booked as the caller wants it, and the caller has not agreed yet. */
+  private toAccept = false;
 
   /** True when the business has been asked for a booking. */
   private requested = false;
@@ -74,13 +80,16 @@ export class Conversation {
         return this.phase === 'talking' ? this.onCallee(event.intent, event.raw) : [];
       case 'calleeLeft':
         if (this.phase !== 'talking' && this.phase !== 'dialing') return [];
-        if (this.bookedText) return this.finish('unsure', `${this.bookedText} Then they hung up. Please check with them.`);
+        if (this.said) return this.finish('unsure', `${this.theySaid} Then they hung up. Please check with them.`);
         return this.finish('failed', 'The taxi company hung up. The taxi is not booked. Please call again.');
       case 'timeUp':
-        return [
-          ...this.leaveBusiness('I am sorry, the customer cannot continue now. Please do not book anything. Goodbye.'),
-          ...this.finish('failed', 'I am sorry. The time is up. Nothing is booked. Please call again.'),
-        ];
+        return this.giveUp('I am sorry. The time is up.');
+      case 'callerLeft': {
+        // Nobody can confirm anything now, and nobody is left to talk to on this side.
+        const bye = this.leaveBusiness(`The customer has left the call. ${this.doNotBook()}`, true);
+        this.close(this.said ? 'unsure' : 'failed');
+        return [...bye, { type: 'finished', outcome: this.said ? 'unsure' : 'failed' }];
+      }
     }
   }
 
@@ -190,7 +199,7 @@ export class Conversation {
           return [
             business('That is all correct. Thank you. Goodbye.'),
             { type: 'hangUp', to: 'callee' },
-            ...this.finish('booked', `Done. ${this.bookedText ?? 'Your taxi is booked.'}`),
+            ...this.finish('booked', `Done. ${this.theySaid}`),
           ];
         }
         if (intent.yesNo === 'no') return [...this.hold(false), ...this.ask({ kind: 'whatsWrong' })];
@@ -201,13 +210,29 @@ export class Conversation {
   private onCallee(intent: CalleeIntent, raw: string): Effect[] {
     // The caller objected and has not said to what, so nothing may be answered for them.
     if (!this.requested || this.pending?.kind === 'whatsWrong' || this.pending?.kind === 'cancel') {
-      if (intent.booked) this.bookedText = `They said: ${raw}`;
+      this.noteBooking(intent, raw);
       if (this.requested) intent.asks.forEach((s) => this.owed.add(s));
       this.parked = intent.otherQuestion ?? this.parked;
       return this.hold(false);
     }
+    // They said more after "booked". A yes to the shorter version must not cover it.
+    const more = this.pending?.kind === 'accept';
+    if (more && JUST_POLITE.test(raw)) return [];
+    if (more) {
+      this.pending = undefined;
+      this.said = `${this.said} ${raw}`;
+    } else {
+      this.noteBooking(intent, raw);
+    }
+
     const wrong = this.facts.conflicts(intent.states);
-    if (wrong.length > 0) return [business(`Sorry, that is not right. ${sentence(wrong)}`)];
+    if (wrong.length > 0) {
+      this.toAccept = false;
+      const correction = business(`Sorry, that is not right. ${sentence(wrong)}`);
+      if (!more) return [correction];
+      this.onHold = false;
+      return [correction, caller('Wait. They got something wrong. I am telling them.')];
+    }
 
     // Details the caller never gave, or is changing right now, are checked with them, not accepted for them.
     const unknown = SLOTS.filter((s) => intent.states[s] !== undefined && !this.facts.confirmed(s));
@@ -222,15 +247,17 @@ export class Conversation {
     const out: Effect[] = answers.length > 0 ? [business(sentence(answers))] : [];
     missing.forEach((s) => this.owed.add(s));
 
-    if (intent.booked) this.bookedText = `They said: ${raw}`;
-    if (intent.booked && (this.pending || this.owed.size > 0)) return [...out, ...this.hold(true)];
-    if (intent.booked && missing.length === 0 && unknown.length === 0) {
-      return [...out, ...this.hold(false), ...this.ask({ kind: 'accept' })];
+    if (intent.booked && this.pending) {
+      this.parked = intent.otherQuestion ?? this.parked;
+      return [...out, ...this.hold(true)];
     }
     if (missing.length > 0) {
       const wait = this.hold(false);
       this.parked = intent.otherQuestion ?? this.parked;
       return this.pending ? [...out, ...wait] : [...out, ...wait, ...this.next('They have a question.')];
+    }
+    if (this.toAccept && !this.pending && !intent.otherQuestion) {
+      return [...out, ...this.hold(false), ...this.ask({ kind: 'accept' })];
     }
     if (intent.otherQuestion || unknown.length > 0) {
       const question = intent.otherQuestion ?? raw;
@@ -256,16 +283,19 @@ export class Conversation {
     const out: Effect[] = lead ? [caller(lead)] : [];
     if (this.phase !== 'talking') return out;
     if (!this.requested) return [...out, ...this.request(), caller('Thank you. I am telling them.')];
+    const news = [...this.owed].some((s) => this.facts.confirmed(s));
+    if (!this.parked && this.toAccept && !news) return [...out, ...this.hold(false), ...this.ask({ kind: 'accept' })];
     if (!this.parked) return [...out, ...this.flush()];
     const question = this.parked;
     this.parked = undefined;
-    const answers = [...this.owed].some((s) => this.facts.confirmed(s)) ? this.flush() : [];
+    const answers = news ? this.flush() : [];
     return [...out, ...answers, ...this.hold(true), ...this.ask({ kind: 'relay', question })];
   }
 
   /** Holds every confirmed detail, so nothing is owed afterwards. */
   private request(): Effect[] {
     this.requested = true;
+    this.toAccept = false;
     this.owed.clear();
     const lead = this.onHold ? 'Thank you for waiting.' : INTRODUCTION;
     this.onHold = false;
@@ -279,6 +309,8 @@ export class Conversation {
     const wasOnHold = this.onHold;
     this.onHold = false;
     if (ready.length > 0) {
+      // What they booked did not have this detail, so they have to say it again.
+      this.toAccept = false;
       return [business(`Thank you for waiting. ${sentence(ready)}`), caller('Thank you. I am telling them.')];
     }
     return wasOnHold ? [business('Thank you for waiting. Nothing changes. Please go on.')] : [];
@@ -305,17 +337,14 @@ export class Conversation {
       case 'relay':
         return `They ask: ${pending.question} Yes or no?`;
       case 'accept':
-        return `${this.bookedText ?? ''} Is that good? Yes or no?`.trim();
+        return `${this.theySaid} Is that good? Yes or no?`;
     }
   }
 
   private miss(): Effect[] {
     this.misses += 1;
     if (!this.pending) return [];
-    if (this.misses >= MAX_MISSES) {
-      const bye = this.leaveBusiness('I am sorry, the customer cannot continue now. Please do not book anything. Goodbye.');
-      return [...bye, ...this.finish('failed', 'I am sorry. I did not understand. Nothing is booked. Please call again.')];
-    }
+    if (this.misses >= MAX_MISSES) return this.giveUp('I am sorry. I did not understand.');
     const yesNo = this.pending.kind !== 'open' && this.pending.kind !== 'whatsWrong';
     const help = yesNo ? 'You can press 1 for yes, 2 for no.' : 'Take your time. One word is enough.';
     return [caller(`${help} ${this.wording(this.pending)}`)];
@@ -329,18 +358,48 @@ export class Conversation {
   }
 
   private cancelAll(): Effect[] {
-    const bye = this.leaveBusiness('The customer has decided not to book. Sorry for the trouble. Goodbye.');
-    return [...bye, ...this.finish('cancelled', 'Okay. Nothing is booked. Goodbye.')];
+    const bye = this.leaveBusiness(`The customer has decided not to book. Sorry for the trouble. ${this.doNotBook()}`);
+    return [...bye, ...this.finish('cancelled', this.said ? 'Okay. I asked them to cancel. Goodbye.' : 'Okay. Nothing is booked. Goodbye.')];
   }
 
-  private leaveBusiness(text: string): Effect[] {
-    return this.phase === 'talking' ? [business(text), { type: 'hangUp', to: 'callee' }] : [];
+  /** The call ends before the caller could agree. If they said it was booked, a taxi may still come. */
+  private giveUp(why: string): Effect[] {
+    const bye = this.leaveBusiness(`I am sorry, the customer cannot continue now. ${this.doNotBook()}`);
+    return this.said
+      ? [...bye, ...this.finish('unsure', `${why} I asked them to cancel. Please check with them.`)]
+      : [...bye, ...this.finish('failed', `${why} Nothing is booked. Please call again.`)];
+  }
+
+  private noteBooking(intent: CalleeIntent, raw: string): void {
+    if (!intent.booked && !intent.promised) return;
+    this.said = raw;
+    this.toAccept = intent.booked === true;
+  }
+
+  private get theySaid(): string {
+    return `They said: ${this.said ?? ''}`;
+  }
+
+  private doNotBook(): string {
+    return `Please do not book anything${this.said ? ', and cancel it if you already did' : ''}. Goodbye.`;
+  }
+
+  private leaveBusiness(text: string, urgent = false): Effect[] {
+    if (this.phase !== 'talking' && this.phase !== 'dialing') return [];
+    const bye: Effect[] = this.phase === 'talking' ? [{ ...business(text), urgent }] : [];
+    return [...bye, { type: 'hangUp', to: 'callee' }];
+  }
+
+  private close(outcome: Outcome): void {
+    const facts = this.facts.allConfirmed();
+    const untold = this.requested ? facts.filter((f) => this.owed.has(f.slot)) : [];
+    this.summary = summaryText(outcome, facts, { theySaid: this.said && this.theySaid, untold });
+    this.phase = 'done';
+    this.pending = undefined;
   }
 
   private finish(outcome: Outcome, text: string): Effect[] {
-    this.summary = summaryText(outcome, this.facts.allConfirmed(), this.bookedText);
-    this.phase = 'done';
-    this.pending = undefined;
+    this.close(outcome);
     return [caller(text), { type: 'hangUp', to: 'caller' }, { type: 'finished', outcome }];
   }
 

@@ -25,6 +25,8 @@ export interface CalleeIntent {
   asks: Slot[];
   states: FactMap;
   booked?: boolean;
+  /** They said they will book it. Not a booking yet, but a taxi may come. */
+  promised?: boolean;
   /** A question that fits no slot. It is read to the caller word for word. */
   otherQuestion?: string;
 }
@@ -38,9 +40,10 @@ export type Event =
   | { type: 'calleeJoined' }
   | { type: 'callee'; intent: CalleeIntent; raw: string }
   | { type: 'calleeLeft' }
+  | { type: 'callerLeft' }
   | { type: 'timeUp' };
 
-/** `unsure`: the business said it was booked, but the caller never got to agree. */
+/** `unsure`: a taxi may be booked, but the caller never got to agree. */
 export type Outcome = 'booked' | 'cancelled' | 'failed' | 'unsure';
 
 export type Effect =

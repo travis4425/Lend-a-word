@@ -197,7 +197,7 @@ describe('protection', () => {
   it('refuses a caller who calls too often', async () => {
     const host = await start({ ...live, MAX_CALLS_PER_CALLER: '1' });
     expect(await webhook(host, { CallSid: 'CA1', From: '+1' })).toContain('<ConversationRelay');
-    expect(await webhook(host, { CallSid: 'CA2', From: '+1' })).toContain('<Say>');
+    expect(await webhook(host, { CallSid: 'CA2', From: '+1' })).toContain('<Reject');
     expect(await webhook(host, { CallSid: 'CA3', From: '+2' })).toContain('<ConversationRelay');
   });
 
@@ -251,6 +251,30 @@ describe('protection', () => {
     const first = phone(`ws://${host}/sim`);
     await first.hear('Where');
     await phone(`ws://${host}/sim`).hear('all lines are busy');
+  });
+
+  it('leaves lines for others when one visitor opens many', async () => {
+    const host = await start({ SIMULATOR: 'on' });
+    const from = (ip: string) => phone(`ws://${host}/sim`, { 'x-forwarded-for': ip });
+    await from('1.1.1.1').hear('Where');
+    const second = from('1.1.1.1');
+    await second.hear('Where');
+    await from('1.1.1.1').hear('all lines are busy');
+    // A made-up address in front does not help.
+    await from('9.9.9.9, 1.1.1.1').hear('all lines are busy');
+    await from('2.2.2.2').hear('Where');
+    second.ws.close();
+    await new Promise((r) => second.ws.on('close', r));
+    await from('1.1.1.1').hear('Where');
+  });
+
+  it('ends a call that floods it with key presses', async () => {
+    const host = await start({ SIMULATOR: 'on' });
+    const p = phone(`ws://${host}/sim`);
+    await p.hear('Where');
+    for (let i = 0; i < 400; i += 1) p.ws.send(JSON.stringify({ type: 'dtmf', digit: '2' }));
+    await vi.waitFor(() => expect(p.inbox.at(-1)?.outcome ?? p.inbox.at(-2)?.outcome).toBe('failed'));
+    expect(p.inbox.length).toBeLessThan(700);
   });
 
   it('survives an oversized message and a broken address', async () => {

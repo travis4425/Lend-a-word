@@ -66,8 +66,9 @@ export function same(a: string, b: string): boolean {
   const norm = (s: string) =>
     s
       .toLowerCase()
-      .replace(/\b(the|a|an|at|on|to)\b/g, ' ')
       .replace(/[^a-z0-9]+/g, ' ')
-      .trim();
+      .trim()
+      // Only in front: "15 The Oaks Road" and "15 Oaks Road" can be two places.
+      .replace(/^(?:(?:at|on|to) )?(?:(?:the|a|an) )?/, '');
   return norm(a) === norm(b);
 }
