@@ -1,0 +1,17 @@
+# One-click hosting on Render. The free plan sleeps after 15 minutes without visitors,
+# so it suits the practice page, not a phone number that must answer at once.
+services:
+  - type: web
+    name: lend-a-word
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: SIMULATOR
+        value: "on"
+      - key: STAFF_KEY
+        generateValue: true

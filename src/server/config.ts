@@ -17,10 +17,20 @@ const schema = z.object({
   TWILIO_NUMBER: optional,
   /** The only number this app may ever call. Leave empty to use the pretend taxi company. */
   TAXI_NUMBER: optional,
+  /** For calls from a web page: an API key and a TwiML app whose voice URL is /twiml/incoming. */
+  TWILIO_API_KEY: optional,
+  TWILIO_API_SECRET: optional,
+  TWILIO_APP_SID: optional,
+  /** Lets you answer as the taxi company in a browser (TAXI_NUMBER=client:taxi) and watch calls live. */
+  STAFF_KEY: optional.refine((v) => !v || v.length >= 16, 'Use at least 16 characters'),
+  /** Text the caller what was booked. Costs money for each message. */
+  SMS_SUMMARY: z.enum(['on', 'off']).default('off'),
   CALLER_SILENCE_MS: z.coerce.number().int().min(600).max(5000).default(4000),
   MAX_CALL_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
   MAX_CALLS_AT_ONCE: z.coerce.number().int().min(1).max(50).default(5),
   MAX_CALLS_PER_DAY: z.coerce.number().int().min(1).default(40),
+  /** Practice calls are free, so they get a limit of their own. */
+  MAX_PRACTICE_PER_DAY: z.coerce.number().int().min(1).default(500),
   MAX_CALLS_PER_CALLER: z.coerce.number().int().min(1).default(10),
 }).superRefine((c, ctx) => {
   if (!c.TAXI_NUMBER) return;
@@ -33,5 +43,6 @@ const schema = z.object({
 export type Config = z.infer<typeof schema>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  return schema.parse(env);
+  // Render tells the app its own address.
+  return schema.parse({ ...env, PUBLIC_HOST: env.PUBLIC_HOST || env.RENDER_EXTERNAL_HOSTNAME });
 }

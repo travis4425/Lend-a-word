@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lend a Word: call from this browser</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Lend a Word</h1>
+  <p>Say a few words. The assistant checks them with you, then makes the call.</p>
+  <nav><a href="./">Practice by typing instead</a></nav>
+</header>
+<section class="call" aria-labelledby="call-title">
+  <h2 id="call-title">Call the assistant</h2>
+  <button type="button" id="call" class="big">Call now</button>
+  <div class="row keys" id="keys" hidden><button type="button" id="yes">1 Yes</button><button type="button" id="no">2 No</button></div>
+  <p id="line" role="status">Your browser will ask to use the microphone.</p>
+  <p class="note">Use made-up details. This is not for emergencies.</p>
+</section>
+<details>
+  <summary>For the demo team</summary>
+  <form id="staff">
+    <label for="key">Staff key</label>
+    <div class="row"><input id="key" autocomplete="off" spellcheck="false"></div>
+    <div class="row"><button type="submit" name="what" value="watch">Watch calls live</button><button type="submit" name="what" value="taxi">Answer as the taxi company</button></div>
+  </form>
+  <p id="staff-status" role="status"></p>
+</details>
+<main id="watch" hidden>
+  <section class="line" aria-labelledby="caller-title">
+    <h2 id="caller-title">The caller</h2>
+    <ol id="caller-log" class="log" aria-live="polite"></ol>
+  </section>
+  <section class="facts" aria-labelledby="facts-title">
+    <h2 id="facts-title">What the company may hear</h2>
+    <ul id="facts"></ul>
+    <p id="status" role="status">Waiting for a call</p>
+    <p id="summary" class="summary"></p>
+  </section>
+  <section class="line" aria-labelledby="callee-title">
+    <h2 id="callee-title">The taxi company</h2>
+    <ol id="callee-log" class="log" aria-live="off"></ol>
+  </section>
+</main>
+<script src="voice-sdk.js"></script>
+<script src="phone.js" type="module"></script>
+</body>
+</html>

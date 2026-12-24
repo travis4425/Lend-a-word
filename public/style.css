@@ -30,3 +30,14 @@ legend { font-weight: 600; padding: 0; }
 .facts label { display: block; padding: .2rem 0; }
 .note { color: var(--quiet); font-size: .9375rem; margin-bottom: 0; }
 @media (max-width: 56rem) { body { padding: 1rem; } main { grid-template-columns: 1fr; } .log { height: 15rem; } .facts { order: -1; } }
+nav { margin: -1rem 0 1.5rem; }
+a { color: inherit; }
+.summary:empty { display: none; }
+.summary { padding: .75rem; border-left: .25rem solid var(--yes); font-weight: 600; }
+.call { max-width: 32rem; margin: 0 auto 1rem; text-align: center; }
+.call .big { width: 100%; min-height: 4.5rem; font-size: 1.375rem; }
+.call .keys button { min-height: 4.5rem; font-size: 1.25rem; }
+#watch { display: grid; }
+#watch[hidden], .call [hidden] { display: none; }
+details { max-width: 32rem; margin: 0 auto 1rem; }
+summary { cursor: pointer; }

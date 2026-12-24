@@ -29,6 +29,7 @@ interface State {
   token?: string;
   phase?: string;
   outcome?: string | null;
+  summary?: string | null;
   transcript?: { side: string; by: string; text: string }[];
 }
 
@@ -68,6 +69,7 @@ describe('a whole call in the simulator', () => {
 
     const last = p.inbox.filter((m) => m.type === 'state').at(-1);
     expect(last?.outcome).toBe('booked');
+    expect(last?.summary).toContain("Your taxi is booked. Taxi to the hospital. Tuesday. 2 o'clock.");
     const toTaxi = last?.transcript?.filter((t) => t.side === 'callee' && t.by === 'assistant').map((t) => t.text) ?? [];
     expect(toTaxi[0]).toContain("I'm an AI assistant");
     expect(toTaxi.join(' ')).toContain("Sorry, that is not right. The time is 2 o'clock.");
@@ -199,12 +201,53 @@ describe('protection', () => {
     expect(await webhook(host, { CallSid: 'CA3', From: '+2' })).toContain('<ConversationRelay');
   });
 
+  it('takes its address from the host when none is set', () => {
+    expect(loadConfig({ RENDER_EXTERNAL_HOSTNAME: 'a.example', PUBLIC_HOST: '' }).PUBLIC_HOST).toBe('a.example');
+    expect(loadConfig({ RENDER_EXTERNAL_HOSTNAME: 'a.example', PUBLIC_HOST: 'b.example' }).PUBLIC_HOST).toBe('b.example');
+  });
+
   it('does not start with half a phone setup', () => {
     expect(() => loadConfig({ TAXI_NUMBER: '+15550100' })).toThrow('Needed when TAXI_NUMBER is set');
   });
 
+  it('shows calls live only to staff', async () => {
+    const host = await start({ ...live, STAFF_KEY: 'a-long-staff-key-1' });
+    const watch = async (key: string) => {
+      const w = phone(`ws://${host}/live`);
+      await new Promise((r) => w.ws.on('open', r));
+      w.ws.send(key);
+      return w;
+    };
+    const stranger = await watch('a-long-staff-key-2');
+    await new Promise((r) => stranger.ws.on('close', r));
+    const staff = await watch('a-long-staff-key-1');
+    await vi.waitFor(() => expect(staff.inbox[0]?.type).toBe('watching'));
+    const p = await relay(host, await webhook(host, { CallSid: 'CA1', From: '+1' }), 'CA1');
+    await p.hear('Where do you want to go?');
+    await vi.waitFor(() => expect(staff.inbox.at(-1)?.transcript?.[0]?.text).toContain('Where do you want to go?'));
+    expect(stranger.inbox).toEqual([]);
+  });
+
+  it('gives a browser a token to call in, and only staff one to answer', async () => {
+    const env = { ...live, TWILIO_ACCOUNT_SID: 'ACtest', TWILIO_API_KEY: 'SKtest', TWILIO_API_SECRET: 'secret', TWILIO_APP_SID: 'APtest' };
+    const host = await start({ ...env, STAFF_KEY: 'a-long-staff-key-1' });
+    const ask = (body: object, at = host) =>
+      fetch(`http://${at}/call-token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const grants = async (res: Response) => {
+      const { token } = (await res.json()) as { token: string };
+      return JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString()).grants;
+    };
+    const visitor = await grants(await ask({}));
+    expect(visitor.identity).toMatch(/^visitor_/);
+    expect(visitor.voice).toEqual({ outgoing: { application_sid: 'APtest' } });
+    expect((await ask({ key: 'wrong' })).status).toBe(403);
+    expect(await grants(await ask({ key: 'a-long-staff-key-1' }))).toEqual({ identity: 'taxi', voice: { incoming: { allow: true } } });
+    expect((await ask({}, await start(live))).status).toBe(404);
+    expect((await ask({ key: '' }, await start(env))).status).toBe(403);
+  });
+
   it('says it is busy above the limit', async () => {
-    const host = await start({ SIMULATOR: 'on', MAX_CALLS_PER_DAY: '1' });
+    const host = await start({ SIMULATOR: 'on', MAX_PRACTICE_PER_DAY: '1' });
     const first = phone(`ws://${host}/sim`);
     await first.hear('Where');
     await phone(`ws://${host}/sim`).hear('all lines are busy');
@@ -227,7 +270,7 @@ describe('protection', () => {
   });
 
   it('keeps the phone line open when the practice page is used up', async () => {
-    const host = await start({ ...live, SIMULATOR: 'on', MAX_CALLS_PER_DAY: '1' });
+    const host = await start({ ...live, SIMULATOR: 'on', MAX_PRACTICE_PER_DAY: '1' });
     await phone(`ws://${host}/sim`).hear('Where');
     const xml = await webhook(host, { CallSid: 'CA1', From: '+1' });
     await (await relay(host, xml, 'CA1')).hear('Where do you want to go?');

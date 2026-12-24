@@ -22,6 +22,12 @@ npm run dev
 
 Mở http://localhost:3000, bắt đầu một cuộc gọi, rồi gõ `Taxi... hospital... Tuesday`.
 
+## Đưa lên mạng và gọi thật
+
+Bấm nút Deploy to Render trong [bản tiếng Anh](README.md) để có trang luyện tập trên mạng. Bản miễn phí ngủ khi không ai vào, nên lần mở đầu có thể chờ khoảng một phút.
+
+Gọi thật cần tài khoản Twilio đã Upgrade. Các bước nằm trong mục "Real calls" của bản tiếng Anh. Trang `/phone.html` cho gọi bằng trình duyệt, đóng vai hãng taxi và xem lời thoại trực tiếp.
+
 ## Kiểm tra
 
 `npm run check` chạy kiểm tra kiểu, lint và test. Có một test chơi 3000 cuộc gọi ngẫu nhiên, và báo lỗi nếu hãng taxi nghe phải điều chưa xác nhận.
