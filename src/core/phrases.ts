@@ -51,11 +51,11 @@ export function factForBusiness(fact: ConfirmedFact): string {
   }
 }
 
+export const INTRODUCTION =
+  "Hello. I'm an AI assistant calling for a customer who needs extra time to speak. The customer is on the line.";
+
 export function requestForBusiness(facts: ConfirmedFact[]): string {
-  return (
-    "Hello. I'm an AI assistant calling for a customer who needs extra time to speak. " +
-    `The customer is on the line and would like to book a taxi. ${sentence(facts)}`
-  );
+  return `The customer would like to book a taxi. ${sentence(facts)}`;
 }
 
 export function sentence(facts: ConfirmedFact[]): string {

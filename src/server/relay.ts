@@ -4,7 +4,7 @@ import type { Line, Session, Side } from './session.js';
 
 /** The Conversation Relay messages this app reads. The simulator page speaks the same protocol. */
 const incoming = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('setup'), customParameters: z.record(z.string(), z.string()).optional() }),
+  z.object({ type: z.literal('setup'), callSid: z.string().optional(), customParameters: z.record(z.string(), z.string()).optional() }),
   z.object({ type: z.literal('prompt'), voicePrompt: z.string(), last: z.boolean().default(true) }),
   z.object({ type: z.literal('dtmf'), digit: z.string() }),
   z.object({ type: z.literal('interrupt') }),
@@ -42,15 +42,12 @@ export function relayLine(socket: WebSocket, goodbyeMs = 6000): Line {
 
 /** Feed one connected socket into a session until it closes. */
 export function connect(socket: WebSocket, session: Session, side: Side, line = relayLine(socket)): void {
-  session.attach(side, line);
-  let partial = '';
+  if (!session.attach(side, line)) return socket.close();
   socket.on('message', (data) => {
     const message = readRelayMessage(data.toString());
     if (message?.type === 'prompt') {
-      partial += message.voicePrompt;
-      if (!message.last) return;
-      session.heard(side, partial);
-      partial = '';
+      if (message.last) session.heard(side, message.voicePrompt);
+      else if (side === 'caller') session.hearing(message.voicePrompt);
     } else if (message?.type === 'dtmf' && side === 'caller') {
       session.key(message.digit);
     }

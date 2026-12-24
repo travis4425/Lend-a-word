@@ -1,5 +1,5 @@
 import { FactBook, same, type ConfirmedFact } from './facts.js';
-import { OPEN_QUESTION, requestForBusiness, sentence, shortFact } from './phrases.js';
+import { INTRODUCTION, OPEN_QUESTION, requestForBusiness, sentence, shortFact } from './phrases.js';
 import {
   REQUIRED_SLOTS,
   SLOTS,
@@ -8,6 +8,7 @@ import {
   type CallerIntent,
   type Effect,
   type Event,
+  type Outcome,
   type Slot,
 } from './types.js';
 
@@ -40,23 +41,59 @@ export class Conversation {
   private onHold = false;
   private bookedText: string | undefined;
 
+  /** True when the business has been asked for a booking. */
+  private requested = false;
+  /** A question from the business that waits until the caller has answered the open one. */
+  private parked: string | undefined;
+  private lastToBusiness: string | undefined;
+
   handle(event: Event): Effect[] {
+    const effects = joinSentences(this.react(event));
+    const told = effects.flatMap((e) => (e.type === 'say' && e.to === 'callee' ? [e.text] : [])).at(-1);
+    this.lastToBusiness = told ?? this.lastToBusiness;
+    return effects;
+  }
+
+  private react(event: Event): Effect[] {
     if (this.phase === 'done') return [];
     switch (event.type) {
       case 'callerJoined':
         return this.ask({ kind: 'open', slot: 'destination' }, 'Hello. I can call a taxi for you. Take your time.');
       case 'caller':
-        return this.onCaller(event.intent);
+        return event.stale ? this.onStale(event.intent) : this.onCaller(event.intent);
       case 'calleeJoined':
         if (this.phase !== 'dialing') return [];
         this.phase = 'talking';
-        return [business(requestForBusiness(this.facts.allConfirmed())), ...this.flush()];
+        // The caller may have said "no" while the phone was ringing. Then nothing is requested yet.
+        return this.pending ? [business(INTRODUCTION), ...this.hold(false)] : this.request();
+      case 'objecting':
+        return this.hold(true);
       case 'callee':
         return this.phase === 'talking' ? this.onCallee(event.intent, event.raw) : [];
       case 'calleeLeft':
         if (this.phase !== 'talking' && this.phase !== 'dialing') return [];
+        if (this.bookedText) return this.finish('unsure', `${this.bookedText} Then they hung up. Please check with them.`);
         return this.finish('failed', 'The taxi company hung up. The taxi is not booked. Please call again.');
+      case 'timeUp':
+        return [
+          ...this.leaveBusiness('I am sorry, the customer cannot continue now. Please do not book anything. Goodbye.'),
+          ...this.finish('failed', 'I am sorry. The time is up. Nothing is booked. Please call again.'),
+        ];
     }
+  }
+
+  /** A yes must never answer a question that the caller had not heard yet. A no still stops everything. */
+  private onStale(intent: CallerIntent): Effect[] {
+    if (intent.yesNo === 'no' && !intent.cancel && Object.keys(intent.facts).length === 0) {
+      return [...this.hold(true), ...this.ask({ kind: 'whatsWrong' })];
+    }
+    const onlyYes = intent.yesNo === 'yes' && !intent.cancel && Object.keys(intent.facts).length === 0;
+    if (onlyYes) return this.pending ? [caller(this.wording(this.pending))] : [];
+    const open = this.pending;
+    this.pending = undefined;
+    const out = this.onCaller({ ...intent, yesNo: undefined });
+    if (out.length === 0) this.pending = open;
+    return out;
   }
 
   private onCaller(intent: CallerIntent): Effect[] {
@@ -99,7 +136,10 @@ export class Conversation {
       return [...pause, ...this.next()];
     }
 
-    if (!pending) return objection ? [...stop, ...this.ask({ kind: 'whatsWrong' })] : [];
+    if (!pending) {
+      if (objection) return [...stop, ...this.ask({ kind: 'whatsWrong' })];
+      return this.onHold ? this.next() : [];
+    }
 
     switch (pending.kind) {
       case 'confirm':
@@ -157,11 +197,18 @@ export class Conversation {
   }
 
   private onCallee(intent: CalleeIntent, raw: string): Effect[] {
+    // The caller objected and has not said to what, so nothing may be answered for them.
+    if (!this.requested || this.pending?.kind === 'whatsWrong' || this.pending?.kind === 'cancel') {
+      if (intent.booked) this.bookedText = `They said: ${raw}`;
+      if (this.requested) intent.asks.forEach((s) => this.owed.add(s));
+      this.parked = intent.otherQuestion ?? this.parked;
+      return this.hold(false);
+    }
     const wrong = this.facts.conflicts(intent.states);
     if (wrong.length > 0) return [business(`Sorry, that is not right. ${sentence(wrong)}`)];
 
-    // Details the caller never gave are checked with them, not accepted for them.
-    const unknown = SLOTS.filter((s) => intent.states[s] !== undefined && !this.facts.value(s));
+    // Details the caller never gave, or is changing right now, are checked with them, not accepted for them.
+    const unknown = SLOTS.filter((s) => intent.states[s] !== undefined && !this.facts.confirmed(s));
     const answers: ConfirmedFact[] = [];
     const missing: Slot[] = [];
     for (const slot of intent.asks) {
@@ -173,18 +220,21 @@ export class Conversation {
     const out: Effect[] = answers.length > 0 ? [business(sentence(answers))] : [];
     missing.forEach((s) => this.owed.add(s));
 
+    if (intent.booked) this.bookedText = `They said: ${raw}`;
     if (intent.booked && (this.pending || this.owed.size > 0)) return [...out, ...this.hold(true)];
     if (intent.booked && missing.length === 0 && unknown.length === 0) {
-      this.bookedText = `They said: ${raw}`;
       return [...out, ...this.hold(false), ...this.ask({ kind: 'accept' })];
     }
     if (missing.length > 0) {
       const wait = this.hold(false);
+      this.parked = intent.otherQuestion ?? this.parked;
       return this.pending ? [...out, ...wait] : [...out, ...wait, ...this.next('They have a question.')];
     }
     if (intent.otherQuestion || unknown.length > 0) {
-      if (this.pending) return [...out, ...this.hold(false)];
-      return [...out, ...this.hold(false), ...this.ask({ kind: 'relay', question: intent.otherQuestion ?? raw })];
+      const question = intent.otherQuestion ?? raw;
+      if (!this.pending) return [...out, ...this.hold(false), ...this.ask({ kind: 'relay', question })];
+      this.parked = question;
+      return [...out, ...this.hold(false)];
     }
     if (answers.length === 0 && Object.keys(intent.states).length > 0) out.push(business('Yes, that is right.'));
     return out;
@@ -202,8 +252,22 @@ export class Conversation {
     if (this.phase === 'gathering') return this.ask({ kind: 'summary' }, lead);
 
     const out: Effect[] = lead ? [caller(lead)] : [];
-    if (this.phase === 'talking') out.push(...this.flush());
-    return out;
+    if (this.phase !== 'talking') return out;
+    if (!this.requested) return [...out, ...this.request(), caller('Thank you. I am telling them.')];
+    if (!this.parked) return [...out, ...this.flush()];
+    const question = this.parked;
+    this.parked = undefined;
+    const answers = [...this.owed].some((s) => this.facts.confirmed(s)) ? this.flush() : [];
+    return [...out, ...answers, ...this.hold(true), ...this.ask({ kind: 'relay', question })];
+  }
+
+  /** Holds every confirmed detail, so nothing is owed afterwards. */
+  private request(): Effect[] {
+    this.requested = true;
+    this.owed.clear();
+    const lead = this.onHold ? 'Thank you for waiting.' : INTRODUCTION;
+    this.onHold = false;
+    return [business(`${lead} ${requestForBusiness(this.facts.allConfirmed())}`)];
   }
 
   /** Give the business every answer it is waiting for. */
@@ -247,10 +311,7 @@ export class Conversation {
     this.misses += 1;
     if (!this.pending) return [];
     if (this.misses >= MAX_MISSES) {
-      const bye: Effect[] =
-        this.phase === 'talking'
-          ? [business('I am sorry, the customer cannot continue now. Please do not book anything. Goodbye.'), { type: 'hangUp', to: 'callee' }]
-          : [];
+      const bye = this.leaveBusiness('I am sorry, the customer cannot continue now. Please do not book anything. Goodbye.');
       return [...bye, ...this.finish('failed', 'I am sorry. I did not understand. Nothing is booked. Please call again.')];
     }
     const yesNo = this.pending.kind !== 'open' && this.pending.kind !== 'whatsWrong';
@@ -260,20 +321,21 @@ export class Conversation {
 
   private hold(urgent: boolean): Effect[] {
     if (this.phase !== 'talking') return [];
-    if (this.onHold && !urgent) return [];
+    if (this.onHold && (!urgent || this.lastToBusiness?.endsWith(HOLD))) return [];
     this.onHold = true;
     return [{ ...business(HOLD), urgent }];
   }
 
   private cancelAll(): Effect[] {
-    const bye: Effect[] =
-      this.phase === 'talking' || this.phase === 'dialing'
-        ? [business('The customer has decided not to book. Sorry for the trouble. Goodbye.'), { type: 'hangUp', to: 'callee' }]
-        : [];
+    const bye = this.leaveBusiness('The customer has decided not to book. Sorry for the trouble. Goodbye.');
     return [...bye, ...this.finish('cancelled', 'Okay. Nothing is booked. Goodbye.')];
   }
 
-  private finish(outcome: 'booked' | 'cancelled' | 'failed', text: string): Effect[] {
+  private leaveBusiness(text: string): Effect[] {
+    return this.phase === 'talking' ? [business(text), { type: 'hangUp', to: 'callee' }] : [];
+  }
+
+  private finish(outcome: Outcome, text: string): Effect[] {
     this.phase = 'done';
     this.pending = undefined;
     return [caller(text), { type: 'hangUp', to: 'caller' }, { type: 'finished', outcome }];
@@ -302,3 +364,18 @@ export class Conversation {
 
 const caller = (text: string): Effect & { type: 'say' } => ({ type: 'say', to: 'caller', text });
 const business = (text: string): Effect & { type: 'say' } => ({ type: 'say', to: 'callee', text });
+
+/** A newer sentence cuts off the one being read, so what belongs together is sent as one. */
+function joinSentences(effects: Effect[]): Effect[] {
+  const out: Effect[] = [];
+  for (const effect of effects) {
+    const earlier = effect.type === 'say' ? out.find((e) => e.type === 'say' && e.to === effect.to) : undefined;
+    if (effect.type === 'say' && earlier?.type === 'say') {
+      earlier.text += ` ${effect.text}`;
+      if (effect.urgent) earlier.urgent = true;
+    } else {
+      out.push({ ...effect });
+    }
+  }
+  return out;
+}

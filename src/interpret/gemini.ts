@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { SLOTS, type CalleeIntent, type CallerIntent } from '../core/types.js';
-import { rules } from './rules.js';
+import { refusesBooking, rules, saysYes } from './rules.js';
 import type { Interpreter } from './types.js';
 
 const slot = z.enum(SLOTS);
@@ -86,9 +86,10 @@ export function gemini(options: GeminiOptions): Interpreter {
       return orFallback(
         async (): Promise<CallerIntent> => {
           const r = await ask(CALLER_PROMPT, { question: question ?? null, speech: text }, callerReply);
+          const answer = quick.yesNo === 'no' ? 'no' : r.answer === 'yes' && !saysYes(text) ? 'none' : r.answer;
           return {
             facts: Object.fromEntries(r.facts.map((f) => [f.slot, f.value])),
-            ...(r.answer === 'none' ? {} : { yesNo: r.answer }),
+            ...(answer === 'none' ? {} : { yesNo: answer }),
             ...(r.cancel ? { cancel: true } : {}),
           };
         },
@@ -102,7 +103,7 @@ export function gemini(options: GeminiOptions): Interpreter {
           return {
             asks: r.asks,
             states: Object.fromEntries(r.states.map((f) => [f.slot, f.value])),
-            ...(r.booked ? { booked: true } : {}),
+            ...(r.booked && !refusesBooking(text) ? { booked: true } : {}),
             ...(r.otherQuestion.trim() ? { otherQuestion: r.otherQuestion.trim() } : {}),
           };
         },

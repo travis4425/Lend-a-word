@@ -12,7 +12,7 @@ Phần hội thoại, trang luyện tập và hãng taxi giả lập đã chạy
 
 ## Chạy thử
 
-Cần Node.js 20 trở lên. Không tốn tiền và không gọi cho ai.
+Cần Node.js 22.1 trở lên. Không tốn tiền và không gọi cho ai.
 
 ```sh
 npm install

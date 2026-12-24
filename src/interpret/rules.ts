@@ -14,7 +14,7 @@ const FAMILY = 'daughter|son|sister|brother|mother|father|friend|wife|husband';
 const STREET = 'street|st|road|rd|avenue|ave|lane|drive|way|square|court|place';
 
 const YES = /^(yes|yeah|yep|yup|ok|okay|sure|right|correct|good|uh-huh|mm-hmm)\b/;
-const NO = /^(no|nope|nah|not|wrong|stop|wait)\b/;
+const NO = /\b(no|nope|nah|not|wrong|stop|wait|don't)\b/;
 
 /** Lower case, digits for number words, no filler, no repeated words or false starts. */
 export function tidy(text: string): string {
@@ -90,6 +90,11 @@ function titleCase(s: string): string {
   return s.replace(/\b[a-z]/g, (c) => c.toUpperCase());
 }
 
+/** True when the words themselves hold a yes, so a model alone can never say yes for the caller. */
+export function saysYes(raw: string): boolean {
+  return /\b(yes|yeah|yep|yup|ok|okay|sure|right|correct|good|fine|please|go ahead|uh-huh|mm-hmm)\b/.test(tidy(raw));
+}
+
 function askedSlot(question: string | undefined): Slot | undefined {
   if (!question) return undefined;
   return (Object.keys(OPEN_QUESTION) as Slot[]).find((s) => question.includes(OPEN_QUESTION[s]));
@@ -102,7 +107,8 @@ export function readCaller(raw: string, question?: string): CallerIntent {
     /\b(cancel|forget it|never ?mind|not today|no taxi|don't call)\b/.test(text) || /^stop(?: stop)+$/.test(text);
   if (cancel) return { facts: {}, cancel: true };
 
-  const yesNo = NO.test(text) ? 'no' : YES.test(text) ? 'yes' : undefined;
+  // "Yes, no" is a no: stopping by mistake costs a question, going on by mistake costs a wrong booking.
+  const yesNo = NO.test(text.replace(/\bno wheel ?chairs?\b/g, ' ')) ? 'no' : YES.test(text) ? 'yes' : undefined;
   if (/^no wheel ?chair/.test(text)) return { facts: { wheelchair: 'no' } };
 
   // "Tuesday no Thursday": later parts repair earlier ones.
@@ -130,8 +136,15 @@ const ASKS: [Slot, RegExp][] = [
   ['time', /what time|which time|at what/],
 ];
 
+/** "Fully booked" and "can't get that booked" mean the opposite of booked. */
+export function refusesBooking(raw: string): boolean {
+  return (raw.match(/[^.?!]+/g) ?? []).some((sentence) =>
+    /\b(?:not|no|never|cannot|fully|\w+n't)\b.*\b(?:booked|confirmed|reserved)\b|\bbooked (?:up|out|solid)\b/.test(tidy(sentence)),
+  );
+}
+
 export function readCallee(raw: string): CalleeIntent {
-  const booked = /\b(booked|all set|confirmed|on its way|reserved|see you)\b/i.test(raw);
+  let booked = false;
   const asks = new Set<Slot>();
   const states: FactMap = {};
   let otherQuestion: string | undefined;
@@ -140,6 +153,7 @@ export function readCallee(raw: string): CalleeIntent {
     const text = tidy(sentence);
     const isQuestion =
       sentence.includes('?') || /^(?:and |okay |ok |so )?(?:what|which|where|when|who|how|do|does|is|are|can|could|will|would)\b/.test(text);
+    if (!isQuestion && /\b(booked|all set|confirmed|on its way|reserved|see you)\b/.test(text)) booked = true;
     const hits = isQuestion ? ASKS.filter(([, re]) => re.test(text)).map(([s]) => s) : [];
     const stated = parseFacts(text);
     hits.forEach((s) => {
@@ -153,7 +167,7 @@ export function readCallee(raw: string): CalleeIntent {
       otherQuestion = sentence.trim();
     }
   }
-  return { asks: [...asks], states, ...(booked ? { booked } : {}), ...(otherQuestion ? { otherQuestion } : {}) };
+  return { asks: [...asks], states, ...(booked && !refusesBooking(raw) ? { booked } : {}), ...(otherQuestion ? { otherQuestion } : {}) };
 }
 
 export const rules: Interpreter = {

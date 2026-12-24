@@ -1,5 +1,6 @@
 import { Conversation } from '../core/conversation.js';
-import type { Effect } from '../core/types.js';
+import type { CallerIntent, Effect } from '../core/types.js';
+import { readCaller } from '../interpret/rules.js';
 import type { Interpreter } from '../interpret/types.js';
 
 export type Side = 'caller' | 'callee';
@@ -14,6 +15,8 @@ export interface SessionOptions {
   interpreter: Interpreter;
   /** Brings the business onto the call. It must end in attach('callee', …) or calleeLeft(). */
   dial: (session: Session) => void;
+  /** How long our sentences take to hear, per letter. A yes before most of it was heard does not count. */
+  msPerLetter?: number;
   onChange?: (session: Session) => void;
   onEnd?: (session: Session) => void;
 }
@@ -24,34 +27,53 @@ export interface Turn {
   text: string;
 }
 
-/** Runs one call. Speech is handled strictly in the order it arrived. */
+/** Far above a real call. It stops a script from using up the model. */
+const MAX_TURNS = 150;
+
+/**
+ * Runs one call. Each side is handled strictly in the order it arrived. The sides do not wait
+ * for each other, so a "no" is never stuck behind something the business said.
+ */
 export class Session {
   readonly conversation = new Conversation();
   readonly transcript: Turn[] = [];
   outcome: string | undefined;
   private readonly lines: Partial<Record<Side, Line>> = {};
-  private queue: Promise<void> = Promise.resolve();
+  private readonly queues: Record<Side, Promise<void>> = { caller: Promise.resolve(), callee: Promise.resolve() };
+  private readonly joined = new Set<Side>();
   private lastQuestion: string | undefined;
+  private heardAfter = 0;
+  private turns = 0;
 
   constructor(
     readonly id: string,
     private readonly options: SessionOptions,
   ) {}
 
-  attach(side: Side, line: Line): void {
-    if (this.lines[side]) throw new Error(`The ${side} line is already connected`);
+  /** False when that side is already connected or the call is over. */
+  attach(side: Side, line: Line): boolean {
+    if (this.joined.has(side) || this.outcome) return false;
+    this.joined.add(side);
     this.lines[side] = line;
-    this.enqueue(async () => this.apply(this.conversation.handle({ type: side === 'caller' ? 'callerJoined' : 'calleeJoined' })));
+    this.enqueue(side, async () => this.apply(this.conversation.handle({ type: side === 'caller' ? 'callerJoined' : 'calleeJoined' })));
+    return true;
+  }
+
+  hasJoined(side: Side): boolean {
+    return this.joined.has(side);
   }
 
   heard(side: Side, text: string): void {
     const speech = text.trim().slice(0, 500);
-    if (!speech) return;
-    this.enqueue(async () => {
+    if (!speech || this.outcome) return;
+    this.turns += 1;
+    if (this.turns > MAX_TURNS) return this.timeUp();
+    const isStale = this.questionWatch();
+    this.enqueue(side, async () => {
       this.record({ side, by: 'person', text: speech });
       if (side === 'caller') {
         const intent = await this.options.interpreter.caller(speech, this.lastQuestion);
-        this.apply(this.conversation.handle({ type: 'caller', intent }));
+        this.apply(this.conversation.handle({ type: 'caller', intent, stale: isStale() }));
       } else {
         const intent = await this.options.interpreter.callee(speech);
         this.apply(this.conversation.handle({ type: 'callee', intent, raw: speech }));
@@ -61,38 +83,58 @@ export class Session {
 
   key(digit: string): void {
     if (digit !== '1' && digit !== '2') return;
-    this.enqueue(async () => {
+    const isStale = this.questionWatch();
+    this.enqueue('caller', async () => {
       this.record({ side: 'caller', by: 'person', text: `(key ${digit})` });
-      this.apply(this.conversation.handle({ type: 'caller', intent: { facts: {}, yesNo: digit === '1' ? 'yes' : 'no' } }));
+      const intent: CallerIntent = { facts: {}, yesNo: digit === '1' ? 'yes' : 'no' };
+      this.apply(this.conversation.handle({ type: 'caller', intent, stale: isStale() }));
     });
+  }
+
+  /** Words heard before the sentence is finished. A "no" stops the business line without waiting for the rest. */
+  hearing(text: string): void {
+    const intent = readCaller(text);
+    if (intent.yesNo === 'no' || intent.cancel) this.apply(this.conversation.handle({ type: 'objecting' }));
   }
 
   left(side: Side): void {
     delete this.lines[side];
-    this.enqueue(async () => {
-      if (side === 'callee') {
-        this.apply(this.conversation.handle({ type: 'calleeLeft' }));
-      } else if (this.conversation.phase !== 'done') {
-        // The caller is gone, so nobody can confirm anything any more.
-        this.conversation.phase = 'done';
-        this.lines.callee?.say('The customer has left the call. Please do not book anything. Goodbye.', true);
-        this.lines.callee?.hangUp();
-        this.end('failed');
-      }
-    });
+    if (side === 'callee') {
+      this.enqueue(side, async () => this.apply(this.conversation.handle({ type: 'calleeLeft' })));
+      return;
+    }
+    // The caller is gone, so nobody can confirm anything, not even what is still waiting to be read.
+    if (this.conversation.phase !== 'done') {
+      this.conversation.phase = 'done';
+      this.lines.callee?.say('The customer has left the call. Please do not book anything. Goodbye.', true);
+      this.lines.callee?.hangUp();
+      this.end('failed');
+    }
+  }
+
+  /** The call has lasted as long as it may. Both sides are told and hung up. */
+  timeUp(): void {
+    this.apply(this.conversation.handle({ type: 'timeUp' }));
   }
 
   /** Resolves when everything heard so far has been handled. */
   async idle(): Promise<void> {
     let seen;
     do {
-      seen = this.queue;
-      await seen;
-    } while (seen !== this.queue);
+      seen = Object.values(this.queues);
+      await Promise.all(seen);
+    } while (seen.some((q) => !Object.values(this.queues).includes(q)));
   }
 
-  private enqueue(work: () => Promise<void>): void {
-    this.queue = this.queue.then(work).catch((error: unknown) => {
+  /** Remembers the question that is open now, and tells later if an answer was meant for another one. */
+  private questionWatch(): () => boolean {
+    const open = this.conversation.pending;
+    const tooSoon = Date.now() < this.heardAfter;
+    return () => tooSoon || this.conversation.pending !== open;
+  }
+
+  private enqueue(side: Side, work: () => Promise<void>): void {
+    this.queues[side] = this.queues[side].then(work).catch((error: unknown) => {
       console.error(`Session ${this.id}:`, error);
     });
   }
@@ -102,7 +144,10 @@ export class Session {
       switch (effect.type) {
         case 'say':
           this.record({ side: effect.to, by: 'assistant', text: effect.text });
-          if (effect.to === 'caller') this.lastQuestion = this.conversation.pending ? effect.text : undefined;
+          if (effect.to === 'caller') {
+            this.lastQuestion = this.conversation.pending ? effect.text : undefined;
+            this.heardAfter = Date.now() + effect.text.length * (this.options.msPerLetter ?? 0);
+          }
           this.lines[effect.to]?.say(effect.text, effect.urgent ?? false);
           break;
         case 'dial':
