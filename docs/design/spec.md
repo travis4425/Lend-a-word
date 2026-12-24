@@ -16,6 +16,8 @@
 | 6 | Hãng đọc sai thì tự sửa | Hãng giả lập đọc sai giờ | Đạt trong giả lập |
 | 7 | Chỉ chốt khi người gọi đồng ý kết quả | Trạng thái `booked` chỉ có sau "yes" | Đạt |
 | 8 | Có trần tiền | Giới hạn giây, số cuộc cùng lúc, mỗi ngày và mỗi số gọi đến | Đạt |
+| 9 | Người gọi giữ được bản tóm tắt; đội demo xem được lời thoại trực tiếp | Tóm tắt chỉ có điều đã xác nhận và lời hãng nói | Đạt trên trang tập; tin nhắn SMS chưa gửi thử |
+| 10 | Gọi được từ trình duyệt | Có vé gọi và trang gọi | Mã đã có, chưa gọi thật |
 
 **Không làm:** phòng khám, chẩn đoán, trị liệu, cấp cứu, tài khoản, nhiều ngôn ngữ, app di động.
 

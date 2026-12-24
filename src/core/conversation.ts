@@ -1,5 +1,5 @@
 import { FactBook, same, type ConfirmedFact } from './facts.js';
-import { INTRODUCTION, OPEN_QUESTION, requestForBusiness, sentence, shortFact } from './phrases.js';
+import { INTRODUCTION, OPEN_QUESTION, requestForBusiness, sentence, shortFact, summaryText } from './phrases.js';
 import {
   REQUIRED_SLOTS,
   SLOTS,
@@ -35,6 +35,8 @@ export class Conversation {
   readonly facts = new FactBook();
   phase: Phase = 'gathering';
   pending: Pending | undefined;
+  /** Set when the call has ended. */
+  summary: string | undefined;
   private misses = 0;
   /** Slots the business is waiting for, because it asked or because the caller changed them. */
   private readonly owed = new Set<Slot>();
@@ -336,6 +338,7 @@ export class Conversation {
   }
 
   private finish(outcome: Outcome, text: string): Effect[] {
+    this.summary = summaryText(outcome, this.facts.allConfirmed(), this.bookedText);
     this.phase = 'done';
     this.pending = undefined;
     return [caller(text), { type: 'hangUp', to: 'caller' }, { type: 'finished', outcome }];

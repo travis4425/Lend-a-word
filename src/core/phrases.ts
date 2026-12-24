@@ -1,5 +1,5 @@
 import type { ConfirmedFact } from './facts.js';
-import type { Slot } from './types.js';
+import type { Outcome, Slot } from './types.js';
 
 /** Short wording for the caller: one idea, few words. */
 export function shortFact(slot: Slot, value: string): string {
@@ -49,6 +49,14 @@ export function factForBusiness(fact: ConfirmedFact): string {
     case 'returnTrip':
       return fact.value === 'yes' ? 'a return trip is needed too' : 'it is one way only';
   }
+}
+
+/** What the caller can keep and reread. It says nothing about why the caller needed help. */
+export function summaryText(outcome: Outcome, facts: ConfirmedFact[], theySaid?: string): string {
+  if (outcome === 'cancelled' || outcome === 'failed') return 'No taxi is booked.';
+  const head = outcome === 'booked' ? 'Your taxi is booked.' : 'Please check with the taxi company. They hung up early.';
+  const details = facts.map((f) => `${shortFact(f.slot, f.value)}.`).join(' ');
+  return [head, details, theySaid].filter(Boolean).join(' ');
 }
 
 export const INTRODUCTION =
